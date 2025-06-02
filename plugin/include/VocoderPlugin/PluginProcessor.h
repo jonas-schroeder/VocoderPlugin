@@ -9,6 +9,7 @@
 #pragma once
 
 #include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_dsp/juce_dsp.h>
 
 //==============================================================================
 /**
@@ -56,7 +57,28 @@ private:
   //==============================================================================
   // plugin state
   // TODO undo manager
+  // TODO initialize?
   juce::AudioProcessorValueTreeState parameters;
+
+  bool isVoiceInputChannelStereo;
+  bool isCarrierInputChannelStereo;
+  bool isOutputChannelStereo;
+
+  bool forceVoiceInputMono = true;
+  bool forceCarrierInputMono = false;
+  bool forceOutputMono = false;
+
+  // If the sample rate is 88.2 or 96 khz
+  bool highSampleRate = false;
+  u_int fftOrder;
+  u_int fftSize;
+  // TODO depending on fftorder
+
+  juce::dsp::FFT forwardFFT;
+  juce::dsp::FFT inverseFFT;
+
+  std::vector<int> getLogSpace(int lowerBound, int UpperBound, int num);
+  std::vector<int> getBandBounds(int lowerBound, int UpperBound, int num);
 
   JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(VocoderPluginAudioProcessor)
 };

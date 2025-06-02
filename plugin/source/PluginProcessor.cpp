@@ -13,7 +13,8 @@
 VocoderPluginAudioProcessor::VocoderPluginAudioProcessor()
     : AudioProcessor(
           BusesProperties()
-              .withInput("Input", juce::AudioChannelSet::stereo(), true)
+              .withInput("InputVoice", juce::AudioChannelSet::stereo(), true)
+              .withInput("InputCarrier", juce::AudioChannelSet::stereo(), true)
               .withOutput("Output", juce::AudioChannelSet::stereo(), true)),
       parameters(*this, nullptr, juce::Identifier("Parameters"), // TODO undo?
                  {std::make_unique<juce::AudioParameterFloat>(
@@ -110,6 +111,14 @@ void VocoderPluginAudioProcessor::prepareToPlay(double sampleRate,
   // initialisation that you need..
 
   // TODO sampel rate change handling, samples üper blck
+  // TODO hanfel bus layout changes here and check if it works while playing
+  auto layout = this->getBusesLayout();
+  this->isVoiceInputChannelStereo =
+      layout.getChannelSet(true, 0) == juce::AudioChannelSet::stereo();
+  this->isCarrierInputChannelStereo =
+      layout.getChannelSet(true, 1) == juce::AudioChannelSet::stereo();
+  this->isOutputChannelStereo =
+      layout.getChannelSet(false, 0) == juce::AudioChannelSet::stereo();
 }
 
 void VocoderPluginAudioProcessor::releaseResources() {
@@ -117,29 +126,24 @@ void VocoderPluginAudioProcessor::releaseResources() {
   // spare memory, etc.
 }
 
+// TODO check if its working
 #ifndef JucePlugin_PreferredChannelConfigurations
 bool VocoderPluginAudioProcessor::isBusesLayoutSupported(
     const BusesLayout &layouts) const {
-#if JucePlugin_IsMidiEffect
-  juce::ignoreUnused(layouts);
-  return true;
-#else
   // This is the place where you check if the layout is supported.
   // In this template code we only support mono or stereo.
   // Some plugin hosts, such as certain GarageBand versions, will only
   // load plugins that support stereo bus layouts.
-  if (layouts.getMainOutputChannelSet() != juce::AudioChannelSet::mono() &&
-      layouts.getMainOutputChannelSet() != juce::AudioChannelSet::stereo())
-    return false;
 
-  // This checks if the input layout matches the output layout
-#if !JucePlugin_IsSynth
-  if (layouts.getMainOutputChannelSet() != layouts.getMainInputChannelSet())
-    return false;
-#endif
+  auto isMonoOrStereo = [](const juce::AudioChannelSet &set) {
+    return set == juce::AudioChannelSet::mono() ||
+           set == juce::AudioChannelSet::stereo();
+  };
 
-  return true;
-#endif
+  // check if all Buses are either mono or stereo
+  return isMonoOrStereo(layouts.getChannelSet(true, 0)) &&
+         isMonoOrStereo(layouts.getChannelSet(true, 1)) &&
+         isMonoOrStereo(layouts.getChannelSet(false, 0));
 }
 #endif
 
@@ -167,6 +171,18 @@ void VocoderPluginAudioProcessor::processBlock(juce::AudioBuffer<float> &buffer,
   for (int channel = 0; channel < totalNumInputChannels; ++channel) {
     auto *channelData = buffer.getWritePointer(channel);
 
+    parameters.getParameter("dryVoiceGain");
+
+    juce::dsp::AudioBlock<float> block(buffer);
+    if (forceCarrierInputMono || !isCarrierInputChannelStereo) {
+      // process just one (first) channel
+      auto carrierBlockLeft = block.getSingleChannelBlock(0);
+
+    } else {
+      // process two channels
+      auto carrierBlockLeft = block.getSingleChannelBlock(0);
+      auto carrierBlockRight = block.getSingleChannelBlock(1);
+    }
     // ..do something to the data...
   }
 }
@@ -199,6 +215,46 @@ void VocoderPluginAudioProcessor::setStateInformation(const void *data,
   if (tree.isValid()) {
     parameters.replaceState(tree);
   } // TODO eventually do more to restore
+}
+
+std::vector<int> getLogSpace(int lowerBound, int UpperBound, int num) {
+  std::vector<int> result;
+  result.reserve(num);
+  double step = (log10(UpperBound) - log10(lowerBound)) / num;
+  std::cout << step << "\n";
+  double exponent = 0;
+  int lastVal = lowerBound;
+  int newVal = 0;
+  for (int i = 0; i < num; ++i) {
+    exponent = log10(lowerBound) + (i + 1) * step;
+    newVal = round(pow(10, exponent));
+    if (newVal != lastVal) {
+      result.push_back(newVal);
+      std::cout << "new regular value" << newVal << "\n";
+    } else {
+      newVal++;
+      std::cout << "new  value after duplicate" << newVal << "\n";
+      result.push_back(newVal);
+      if (newVal < UpperBound) {
+        auto subRange = getLogSpace(newVal, UpperBound, num - i - 1);
+        result.insert(result.end(), subRange.begin(), subRange.end());
+      }
+      return result;
+    }
+    lastVal = newVal;
+  }
+  return result;
+}
+
+std::vector<int> getBandBounds(int lowerBound, int UpperBound, int num) {
+  std::vector<int> bandBounds;
+  bandBounds.push_back(0);
+  auto temp = getLogSpace(lowerBound + 1, UpperBound, num);
+  for (auto x : temp) {
+    x--;
+    bandBounds.push_back(x);
+  }
+  return bandBounds;
 }
 
 //==============================================================================
