@@ -14,6 +14,12 @@
 //==============================================================================
 /**
  */
+struct NumChannelsToProcess {
+  int voiceInput = 1;
+  int carrierInput = 2;
+  int output = 2;
+};
+
 class VocoderPluginAudioProcessor : public juce::AudioProcessor {
 public:
   //==============================================================================
@@ -54,31 +60,39 @@ public:
   void setStateInformation(const void *data, int sizeInBytes) override;
 
 private:
+  static constexpr auto fftOrder = 10;
+  static constexpr auto fftSize = 1 << fftOrder;
+
   //==============================================================================
   // plugin state
   // TODO undo manager
   // TODO initialize?
   juce::AudioProcessorValueTreeState parameters;
 
-  bool isVoiceInputChannelStereo;
-  bool isCarrierInputChannelStereo;
-  bool isOutputChannelStereo;
+  // bool isVoiceInputChannelStereo;
+  // bool isCarrierInputChannelStereo;
+  // bool isOutputChannelStereo;
 
-  bool forceVoiceInputMono = true;
-  bool forceCarrierInputMono = false;
-  bool forceOutputMono = false;
+  NumChannelsToProcess numChannelsToProcess;
 
   // If the sample rate is 88.2 or 96 khz
-  bool highSampleRate = false;
-  u_int fftOrder;
-  u_int fftSize;
+  // bool highSampleRate = false;
   // TODO depending on fftorder
 
-  juce::dsp::FFT forwardFFT;
-  juce::dsp::FFT inverseFFT;
+  juce::dsp::FFT fft;
+  std::array<std::array<float, fftSize>, 2> fifoVoice;
+  std::array<std::array<float, fftSize * 2>, 2> fftDataVoice;
+  std::array<std::array<float, fftSize>, 2> fifoCarrier;
+  std::array<std::array<float, fftSize * 2>, 2> fftDataCarrier;
+  std::array<int, 2> fifoIndex = {0, 0};
+  std::array<bool, 2> nextFFTBlockReady = {false, false};
+
+  std::vector<int> bandBounds;
 
   std::vector<int> getLogSpace(int lowerBound, int UpperBound, int num);
-  std::vector<int> getBandBounds(int lowerBound, int UpperBound, int num);
-
+  void calculateBandBounds();
+  void pushNextSampleIntoFifo(float sample, int channel);
+  void convertToMono(juce::AudioBuffer<float> &buffer);
+  void calculateNumChannelsToProcess();
   JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(VocoderPluginAudioProcessor)
 };

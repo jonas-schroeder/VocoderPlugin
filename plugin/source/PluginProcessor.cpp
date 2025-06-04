@@ -33,6 +33,18 @@ VocoderPluginAudioProcessor::VocoderPluginAudioProcessor()
                       "bypass", // parameterID
                       "Bypass", // parameter name
                       false),   // default value
+                  std::make_unique<juce::AudioParameterBool>(
+                      "forceVoiceInputMono", // parameterID
+                      "ForceVoiceInputMono", // parameter name
+                      false),                //
+                  std::make_unique<juce::AudioParameterBool>(
+                      "forceCarrierInputMono", // parameterID
+                      "ForceCarrierInputMono", // parameter name
+                      false),                  //
+                  std::make_unique<juce::AudioParameterBool>(
+                      "forceOutputMono", // parameterID
+                      "ForceOutputMono", // parameter name
+                      false),            //
                   std::make_unique<juce::AudioParameterInt>(
                       "numBands",        // parameterID
                       "Number of bands", // parameter name
@@ -40,17 +52,12 @@ VocoderPluginAudioProcessor::VocoderPluginAudioProcessor()
                       64,  // maximum value TODO adaptive max value
                       32), // default value
                   std::make_unique<juce::AudioParameterChoice>(
-                      "bandGroupingType",   // parameterID
-                      "Band grouping type", // parameter name
-                      juce::StringArray{"logarithmic", "linear"}, // choices
-                      0 // default index
-                      ),
-                  std::make_unique<juce::AudioParameterChoice>(
                       "gainShapingType",                      // parameterID
                       "Gain shaping type",                    // parameter name
                       juce::StringArray{"none", "normalize"}, // choices
                       0                                       // default index
-                      )})
+                      )}),
+      fft(fftOrder)
 
 {}
 
@@ -110,15 +117,26 @@ void VocoderPluginAudioProcessor::prepareToPlay(double sampleRate,
   // Use this method as the place to do any pre-playback
   // initialisation that you need..
 
-  // TODO sampel rate change handling, samples üper blck
   // TODO hanfel bus layout changes here and check if it works while playing
-  auto layout = this->getBusesLayout();
-  this->isVoiceInputChannelStereo =
-      layout.getChannelSet(true, 0) == juce::AudioChannelSet::stereo();
-  this->isCarrierInputChannelStereo =
-      layout.getChannelSet(true, 1) == juce::AudioChannelSet::stereo();
-  this->isOutputChannelStereo =
-      layout.getChannelSet(false, 0) == juce::AudioChannelSet::stereo();
+  // TODO use mono with adding both channels instead of using just one
+
+  juce::dsp::ProcessSpec spec; // get inforation of the DAW configuration
+                               // (sample rate, num channel...)
+  spec.sampleRate = sampleRate;
+  spec.maximumBlockSize = samplesPerBlock;
+  spec.numChannels = getTotalNumOutputChannels();
+
+  // todo update on change of parameters
+  calculateNumChannelsToProcess();
+  calculateBandBounds();
+
+  // TODO update when more fifos
+  for (auto &f : fifo)
+    std::fill(f.begin(), f.end(), 0.0f);
+  for (auto &d : fftData)
+    std::fill(d.begin(), d.end(), 0.0f);
+  std::fill(fifoIndex.begin(), fifoIndex.end(), 0);
+  std::fill(nextFFTBlockReady.begin(), nextFFTBlockReady.end(), false);
 }
 
 void VocoderPluginAudioProcessor::releaseResources() {
@@ -152,7 +170,7 @@ void VocoderPluginAudioProcessor::processBlock(juce::AudioBuffer<float> &buffer,
   juce::ScopedNoDenormals noDenormals;
   auto totalNumInputChannels = getTotalNumInputChannels();
   auto totalNumOutputChannels = getTotalNumOutputChannels();
-
+  auto numSamples = buffer.getNumSamples();
   // In case we have more outputs than inputs, this code clears any output
   // channels that didn't contain input data, (because these aren't
   // guaranteed to be empty - they may contain garbage).
@@ -168,23 +186,146 @@ void VocoderPluginAudioProcessor::processBlock(juce::AudioBuffer<float> &buffer,
   // the samples and the outer loop is handling the channels.
   // Alternatively, you can process the samples with the channels
   // interleaved by keeping the same state.
-  for (int channel = 0; channel < totalNumInputChannels; ++channel) {
-    auto *channelData = buffer.getWritePointer(channel);
 
-    parameters.getParameter("dryVoiceGain");
+  juce::dsp::AudioBlock<float> block(buffer);
 
-    juce::dsp::AudioBlock<float> block(buffer);
-    if (forceCarrierInputMono || !isCarrierInputChannelStereo) {
-      // process just one (first) channel
-      auto carrierBlockLeft = block.getSingleChannelBlock(0);
+  // Get parameter values
+  float dryVoiceGain = parameters.getRawParameterValue("dryVoiceGain")->load();
+  float dryCarrierGain =
+      parameters.getRawParameterValue("dryCarrierGain")->load();
+  bool bypass = parameters.getRawParameterValue("bypass")->load();
 
-    } else {
-      // process two channels
-      auto carrierBlockLeft = block.getSingleChannelBlock(0);
-      auto carrierBlockRight = block.getSingleChannelBlock(1);
-    }
-    // ..do something to the data...
+  // Split input buffers
+  auto voiceInput = getBusBuffer(buffer, true, 0);   // Voice input bus
+  auto carrierInput = getBusBuffer(buffer, true, 1); // Carrier input bus
+  auto output = getBusBuffer(buffer, false, 0);      // Output bus
+
+  // Optionally convert to mono
+  if (numChannelsToProcess.voiceInput == 1 && voiceInput.getNumChannels() > 1) {
+    convertToMono(voiceInput);
   }
+  if (numChannelsToProcess.carrierInput == 1 &&
+      carrierInput.getNumChannels() > 1) {
+    convertToMono(carrierInput);
+  }
+
+  // Prepare FFT buffers
+  const int fftHop = fftSize / 2;
+  const int numSamples = buffer.getNumSamples();
+  std::vector<std::vector<float>> voiceBands(numBands,
+                                             std::vector<float>(fftSize, 0.0f));
+  std::vector<std::vector<float>> carrierBands(
+      numBands, std::vector<float>(fftSize, 0.0f));
+  std::vector<float> vocoded(fftSize, 0.0f);
+
+  // Process in blocks of fftHop
+  for (int start = 0; start + fftSize <= numSamples; start += fftHop) {
+    // Prepare input blocks
+    std::vector<float> voiceBlock(fftSize, 0.0f);
+    std::vector<float> carrierBlock(fftSize, 0.0f);
+
+    for (int i = 0; i < fftSize; ++i) {
+      voiceBlock[i] = voiceInput.getSample(0, start + i);
+      carrierBlock[i] = carrierInput.getSample(0, start + i);
+    }
+
+    // Windowing
+    juce::dsp::WindowingFunction<float> window(
+        fftSize, juce::dsp::WindowingFunction<float>::hann);
+    window.multiplyWithWindowingTable(voiceBlock.data(), fftSize);
+    window.multiplyWithWindowingTable(carrierBlock.data(), fftSize);
+
+    // FFT
+    std::vector<std::complex<float>> voiceFFT(fftSize);
+    std::vector<std::complex<float>> carrierFFT(fftSize);
+    std::vector<float> voiceFFTData(2 * fftSize, 0.0f);
+    std::vector<float> carrierFFTData(2 * fftSize, 0.0f);
+
+    std::copy(voiceBlock.begin(), voiceBlock.end(), voiceFFTData.begin());
+    std::copy(carrierBlock.begin(), carrierBlock.end(), carrierFFTData.begin());
+
+    fft.performRealOnlyForwardTransform(voiceFFTData.data());
+    fft.performRealOnlyForwardTransform(carrierFFTData.data());
+
+    // Convert to complex
+    for (int i = 0; i < fftSize / 2; ++i) {
+      voiceFFT[i] =
+          std::complex<float>(voiceFFTData[2 * i], voiceFFTData[2 * i + 1]);
+      carrierFFT[i] =
+          std::complex<float>(carrierFFTData[2 * i], carrierFFTData[2 * i + 1]);
+    }
+
+    // Vocoder: apply envelope of voice to carrier in each band
+    std::vector<std::complex<float>> vocodedFFT(fftSize / 2);
+    for (int band = 0; band < numBands; ++band) {
+      int low = bandBounds[band];
+      int high = bandBounds[band + 1];
+      float voiceEnergy = 0.0f;
+      // RMS calculation for voice energy in this band
+      for (int i = low; i < high; ++i)
+        voiceEnergy += std::norm(voiceFFT[i]);
+      voiceEnergy = std::sqrt(voiceEnergy / std::max(1, high - low));
+
+      for (int i = low; i < high; ++i)
+        vocodedFFT[i] = carrierFFT[i] * voiceEnergy;
+    }
+
+    // Copy back to FFT data array
+    for (int i = 0; i < fftSize / 2; ++i) {
+      carrierFFTData[2 * i] = vocodedFFT[i].real();
+      carrierFFTData[2 * i + 1] = vocodedFFT[i].imag();
+    }
+
+    // Inverse FFT
+    fft.performRealOnlyInverseTransform(carrierFFTData.data());
+
+    // Overlap-add to output
+    for (int i = 0; i < fftSize; ++i) {
+      float dry =
+          dryVoiceGain * voiceBlock[i] + dryCarrierGain * carrierBlock[i];
+      float wet = carrierFFTData[i] / fftSize;
+      float outSample = bypass ? dry : wet + dry;
+      output.setSample(0, start + i, outSample);
+      if (output.getNumChannels() > 1)
+        output.setSample(1, start + i, outSample);
+    }
+  }
+  // if (forceCarrierInputMono || !isCarrierInputChannelStereo ||
+  //     forceOutputMono || !isOutputChannelStereo) {
+  //   // process just one (first) channel if carrier input is (or is forced)
+  //   // mono or when output is (or is forced) mono
+  //   for (int sample = 0; sample < numSamples; ++sample) {
+  //     pushNextSampleIntoFifo(block.getSample(0, sample), 0);
+  //   }
+  // } else {
+  //   // process two channels
+  //   auto carrierBlockLeft = block.getSingleChannelBlock(0);
+  //   auto carrierBlockRight = block.getSingleChannelBlock(1);
+  // }
+  //
+  // for (int channel = 0; channel < totalNumInputChannels; ++channel) {
+  //  auto *channelData = buffer.getWritePointer(channel);
+  //
+  //  auto carrierBlockLeft = block.getSingleChannelBlock(0);
+  //  auto carrierBlockRight = block.getSingleChannelBlock(1);
+
+  // if (bufferToFill.buffer->getNumChannels() > 0)
+  //   for (int sample = 0; sample < numSamples; ++sample) {
+  //     this->pushNextSampleIntoFifo(block.getSample(0, sample));
+  //   }
+  // {
+
+  // if (forceCarrierInputMono || !isCarrierInputChannelStereo) {
+  //   // process just one (first) channel
+  //   auto carrierBlockLeft = block.getSingleChannelBlock(0);
+  //
+  //} else {
+  //  // process two channels
+  //  auto carrierBlockLeft = block.getSingleChannelBlock(0);
+  //  auto carrierBlockRight = block.getSingleChannelBlock(1);
+  //}
+  // ..do something to the data...
+  //}
 }
 
 //==============================================================================
@@ -217,13 +358,15 @@ void VocoderPluginAudioProcessor::setStateInformation(const void *data,
   } // TODO eventually do more to restore
 }
 
-std::vector<int> getLogSpace(int lowerBound, int UpperBound, int num) {
+std::vector<int> VocoderPluginAudioProcessor::getLogSpace(int lowerBound,
+                                                          int UpperBound,
+                                                          int num) {
   std::vector<int> result;
   result.reserve(num);
   double step = (log10(UpperBound) - log10(lowerBound)) / num;
   std::cout << step << "\n";
   double exponent = 0;
-  int lastVal = lowerBound;
+  auto lastVal = lowerBound;
   int newVal = 0;
   for (int i = 0; i < num; ++i) {
     exponent = log10(lowerBound) + (i + 1) * step;
@@ -246,17 +389,77 @@ std::vector<int> getLogSpace(int lowerBound, int UpperBound, int num) {
   return result;
 }
 
-std::vector<int> getBandBounds(int lowerBound, int UpperBound, int num) {
-  std::vector<int> bandBounds;
+void VocoderPluginAudioProcessor::calculateBandBounds() {
+  // TODO check if works correctly with this weir dpushbak 0 and then
+  // decrement??
+  bandBounds.clear();
   bandBounds.push_back(0);
-  auto temp = getLogSpace(lowerBound + 1, UpperBound, num);
-  for (auto x : temp) {
+  auto logSpace = getLogSpace(
+      1, fftSize, parameters.getRawParameterValue("numBands")->load());
+  // decrement because in logSpace there is no zero value
+  for (auto x : logSpace) {
     x--;
     bandBounds.push_back(x);
   }
-  return bandBounds;
 }
 
+void VocoderPluginAudioProcessor::pushNextSampleIntoFifo(float sample,
+                                                         int channel) {
+  // if the fifo contains enough data, set a flag to say
+  // that the next line should now be rendered..
+  if (fifoIndex[channel] == fftSize) {
+    if (!nextFFTBlockReady[channel]) {
+      std::fill(fftData[channel].begin(), fftData[channel].end(), 0.0f);
+      std::copy(fifo[channel].begin(), fifo[channel].end(),
+                fftData[channel].begin());
+      nextFFTBlockReady[channel] = true;
+    }
+    fifoIndex[channel] = 0;
+  }
+  fifo[channel][(size_t)fifoIndex[channel]++] = sample;
+}
+
+void VocoderPluginAudioProcessor::convertToMono(
+    juce::AudioBuffer<float> &buffer) {
+  auto leftChannel = buffer.getReadPointer(0);
+  auto rightChannel = buffer.getReadPointer(1);
+  auto monoOutput = buffer.getWritePointer(0); // Write mono to left channel
+  const int numSamples = buffer.getNumSamples();
+  for (int sample = 0; sample < numSamples; ++sample) {
+    monoOutput[sample] = 0.5f * (leftChannel[sample] + rightChannel[sample]);
+  }
+}
+
+void VocoderPluginAudioProcessor::calculateNumChannelsToProcess() {
+  auto layout = getBusesLayout();
+
+  bool outputIsMono =
+      layout.getChannelSet(false, 0) == juce::AudioChannelSet::mono();
+  bool forceOutputMono =
+      parameters.getRawParameterValue("forceOutputMono")->load();
+
+  bool voiceInputIsMono =
+      layout.getChannelSet(true, 0) == juce::AudioChannelSet::mono();
+  bool forceVoiceInputMono =
+      parameters.getRawParameterValue("forceVoiceInputMono")->load();
+
+  bool carrierInputIsMono =
+      layout.getChannelSet(true, 1) == juce::AudioChannelSet::mono();
+  bool forceCarrierInputMono =
+      parameters.getRawParameterValue("forceCarrierInputMono")->load();
+
+  // If output is mono, or forced mono, or both inputs are mono/forced mono,
+  // process everything in mono
+  if (outputIsMono || forceOutputMono ||
+      ((voiceInputIsMono || forceVoiceInputMono) &&
+       (carrierInputIsMono || forceCarrierInputMono))) {
+    numChannelsToProcess = {1, 1, 1};
+  } else {
+    numChannelsToProcess = {
+        2, (voiceInputIsMono || forceVoiceInputMono) ? 1 : 2,
+        (carrierInputIsMono || forceCarrierInputMono) ? 1 : 2};
+  }
+}
 //==============================================================================
 // This creates new instances of the plugin..
 juce::AudioProcessor *JUCE_CALLTYPE createPluginFilter() {

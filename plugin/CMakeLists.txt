@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.22)
 project(VocoderPlugin VERSION 0.1.0)
 
 juce_add_plugin(${PROJECT_NAME}
-    FORMATS VST3
+    FORMATS VST3 
     PRODUCT_NAME "VocoderPlugin"
     IS_SYNTH FALSE
     NEEDS_MIDI_INPUT FALSE
