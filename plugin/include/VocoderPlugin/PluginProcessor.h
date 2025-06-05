@@ -62,6 +62,8 @@ public:
 private:
   static constexpr auto fftOrder = 10;
   static constexpr auto fftSize = 1 << fftOrder;
+  static constexpr int overlap = 4;
+  static constexpr int hopSize = fftSize / overlap;
 
   //==============================================================================
   // plugin state
@@ -81,18 +83,29 @@ private:
 
   juce::dsp::FFT fft;
   std::array<std::array<float, fftSize>, 2> fifoVoice;
-  std::array<std::array<float, fftSize * 2>, 2> fftDataVoice;
   std::array<std::array<float, fftSize>, 2> fifoCarrier;
-  std::array<std::array<float, fftSize * 2>, 2> fftDataCarrier;
-  std::array<int, 2> fifoIndex = {0, 0};
-  std::array<bool, 2> nextFFTBlockReady = {false, false};
+  std::array<std::array<float, 2 * fftSize>, 2> fftDataVoice;
+  std::array<std::array<float, 2 * fftSize>, 2> fftDataCarrier;
+  int fifoIndex = 0;
+  int hopCounter = 0;
+  // std::array<int, 2> fifoIndexVoice = {0, 0};
+  // std::array<int, 2> fifoIndexCarrier = {0, 0};
+  // std::array<int, 2> hopCounterVoice = {0, 0};
+  // std::array<int, 2> hopCounterCarrier = {0, 0};
+  // std::array<bool, 2> nextFFTBlockReadyVoice = {false, false};
+  // std::array<bool, 2> nextFFTBlockReadyCarrier = {false, false};
+  juce::dsp::WindowingFunction<float> window;
 
   std::vector<int> bandBounds;
 
   std::vector<int> getLogSpace(int lowerBound, int UpperBound, int num);
   void calculateBandBounds();
-  void pushNextSampleIntoFifo(float sample, int channel);
+  void pushNextSampleIntoFifo(int sampleIndex,
+                              juce::dsp::AudioBlock<float> &block);
   void convertToMono(juce::AudioBuffer<float> &buffer);
+  void calculateBandGains();
+
   void calculateNumChannelsToProcess();
+
   JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(VocoderPluginAudioProcessor)
 };
