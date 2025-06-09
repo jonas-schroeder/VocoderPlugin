@@ -14,11 +14,6 @@
 //==============================================================================
 /**
  */
-struct NumChannelsToProcess {
-  int voiceInput = 1;
-  int carrierInput = 2;
-  int output = 2;
-};
 
 class VocoderPluginAudioProcessor : public juce::AudioProcessor {
 public:
@@ -62,7 +57,7 @@ public:
 private:
   static constexpr auto fftOrder = 10;
   static constexpr auto fftSize = 1 << fftOrder;
-  static constexpr int overlap = 4;
+  static constexpr int overlap = 2;
   static constexpr int hopSize = fftSize / overlap;
 
   //==============================================================================
@@ -75,18 +70,22 @@ private:
   // bool isCarrierInputChannelStereo;
   // bool isOutputChannelStereo;
 
-  NumChannelsToProcess numChannelsToProcess;
-
   // If the sample rate is 88.2 or 96 khz
   // bool highSampleRate = false;
   // TODO depending on fftorder
 
+  bool isStereo = true;
+
   juce::dsp::FFT fft;
-  std::array<std::array<float, fftSize>, 2> fifoVoice;
-  std::array<std::array<float, fftSize>, 2> fifoCarrier;
-  std::array<std::array<float, 2 * fftSize>, 2> fftDataVoice;
+  std::array<float, fftSize> inputBufferVoice;
+  std::array<float, 2 * fftSize> fftDataVoice;
+  std::array<std::array<float, fftSize>, 2> inputBufferCarrier;
   std::array<std::array<float, 2 * fftSize>, 2> fftDataCarrier;
-  int fifoIndex = 0;
+  std::array<std::array<float, fftSize>, 2> outputBuffer;
+
+  int inputBufferIndex = 0;
+  int outputBufferIndex = 0;
+
   int hopCounter = 0;
   // std::array<int, 2> fifoIndexVoice = {0, 0};
   // std::array<int, 2> fifoIndexCarrier = {0, 0};
@@ -97,15 +96,15 @@ private:
   juce::dsp::WindowingFunction<float> window;
 
   std::vector<int> bandBounds;
-
+  std::vector<float> bandGains;
   std::vector<int> getLogSpace(int lowerBound, int UpperBound, int num);
   void calculateBandBounds();
   void pushNextSampleIntoFifo(int sampleIndex,
                               juce::dsp::AudioBlock<float> &block);
   void convertToMono(juce::AudioBuffer<float> &buffer);
   void calculateBandGains();
-
-  void calculateNumChannelsToProcess();
+  void applyGain(int channel);
+  void monoOrStereo();
 
   JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(VocoderPluginAudioProcessor)
 };
