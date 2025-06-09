@@ -120,7 +120,7 @@ void VocoderPluginAudioProcessor::prepareToPlay(double sampleRate,
   // spec.numChannels = getTotalNumOutputChannels();
 
   // todo update on change of parameters
-  void monoOrStereo();
+  monoOrStereo();
   calculateBandBounds();
 
   // clear buffers
@@ -146,16 +146,32 @@ bool VocoderPluginAudioProcessor::isBusesLayoutSupported(
   // In this template code we only support mono or stereo.
   // Some plugin hosts, such as certain GarageBand versions, will only
   // load plugins that support stereo bus layouts.
+  auto voiceInputSet = layouts.getChannelSet(true, 0);
+  bool voiceStereoOrMono = voiceInputSet == juce::AudioChannelSet::mono() ||
+                           voiceInputSet == juce::AudioChannelSet::stereo();
 
-  auto isMonoOrStereo = [](const juce::AudioChannelSet &set) {
-    return set == juce::AudioChannelSet::mono() ||
-           set == juce::AudioChannelSet::stereo();
-  };
+  auto carrierInputSet = layouts.getChannelSet(true, 1);
+  bool carrierStereoOrMono = carrierInputSet == juce::AudioChannelSet::mono() ||
+                             carrierInputSet == juce::AudioChannelSet::stereo();
+
+  auto outputSet = layouts.getChannelSet(false, 0);
+  bool outputStereoOrMono = outputSet == juce::AudioChannelSet::mono() ||
+                            outputSet == juce::AudioChannelSet::stereo();
+
+  return voiceStereoOrMono && carrierStereoOrMono && outputStereoOrMono;
+  // auto isMonoOrStereo = [](const juce::AudioChannelSet &set) {
+  //   return set == juce::AudioChannelSet::mono() ||
+  //          set == juce::AudioChannelSet::stereo();
+  // };
 
   // check if all Buses are either mono or stereo
-  return isMonoOrStereo(layouts.getChannelSet(true, 0)) &&
-         isMonoOrStereo(layouts.getChannelSet(true, 1)) &&
-         isMonoOrStereo(layouts.getChannelSet(false, 0));
+  // auto a = isMonoOrStereo(layouts.getChannelSet(true, 0)) &&
+  //         isMonoOrStereo(layouts.getChannelSet(true, 1)) &&
+  //         isMonoOrStereo(layouts.getChannelSet(false, 0));
+  // return a;
+  // return isMonoOrStereo(layouts.getChannelSet(true, 0)) &&
+  //        isMonoOrStereo(layouts.getChannelSet(true, 1)) &&
+  //        isMonoOrStereo(layouts.getChannelSet(false, 0));
 }
 #endif
 
@@ -164,6 +180,7 @@ void VocoderPluginAudioProcessor::processBlock(juce::AudioBuffer<float> &buffer,
   juce::ScopedNoDenormals noDenormals;
   // auto totalNumInputChannels = getTotalNumInputChannels();
   // auto totalNumOutputChannels = getTotalNumOutputChannels();
+
   auto numSamples = buffer.getNumSamples();
   // In case we have more outputs than inputs, this code clears any output
   // channels that didn't contain input data, (because these aren't
@@ -193,7 +210,6 @@ void VocoderPluginAudioProcessor::processBlock(juce::AudioBuffer<float> &buffer,
   auto voiceInput = getBusBuffer(buffer, true, 0);   // Voice input bus
   auto carrierInput = getBusBuffer(buffer, true, 1); // Carrier input bus
   auto output = getBusBuffer(buffer, false, 0);      // Output bus
-
   // Optionally convert to mono
   if (voiceInput.getNumChannels() > 1) {
     convertToMono(voiceInput);
@@ -207,17 +223,16 @@ void VocoderPluginAudioProcessor::processBlock(juce::AudioBuffer<float> &buffer,
   }
 
   for (int i = 0; i < numSamples; ++i) {
-    outputBufferIndex = (outputBufferIndex + i) % fftSize;
 
     // float dry = dryVoiceGain * voiceInput.getSample(0, i) +
     //             dryCarrierGain * carrierInput.getSample(0, i);
-
     output.setSample(0, i, outputBuffer[0][outputBufferIndex]);
     outputBuffer[0][outputBufferIndex] = 0.0f; // Clear after reading
     if (isStereo) {
       output.setSample(1, i, outputBuffer[1][outputBufferIndex]);
       outputBuffer[1][outputBufferIndex] = 0.0f;
     }
+    outputBufferIndex = (outputBufferIndex + 1) % fftSize;
   }
 }
 
@@ -303,9 +318,10 @@ void VocoderPluginAudioProcessor::pushNextSampleIntoFifo(
   inputBufferVoice[inputBufferIndex] = block.getSample(0, sampleIndex);
 
   // push samples to carrier buffer
-  inputBufferCarrier[0][inputBufferIndex] = block.getSample(1, sampleIndex);
+  // TODO use input busses instead 0of completet block
+  inputBufferCarrier[0][inputBufferIndex] = block.getSample(2, sampleIndex);
   if (isStereo) {
-    inputBufferCarrier[1][inputBufferIndex] = block.getSample(2, sampleIndex);
+    inputBufferCarrier[1][inputBufferIndex] = block.getSample(3, sampleIndex);
   }
 
   inputBufferIndex = (inputBufferIndex + 1) % fftSize;
@@ -325,7 +341,7 @@ void VocoderPluginAudioProcessor::pushNextSampleIntoFifo(
     // check if its 1024 + 1 samples
     fft.performFrequencyOnlyForwardTransform(fftDataVoice.data(), true);
     calculateBandGains();
-    // TODO smooth spectrum?
+    //  TODO smooth spectrum?
     window.multiplyWithWindowingTable(fftDataCarrier[0].data(), fftSize);
     fft.performRealOnlyForwardTransform(fftDataCarrier[0].data(), true);
     applyGain(0);
@@ -348,6 +364,7 @@ void VocoderPluginAudioProcessor::pushNextSampleIntoFifo(
 
     for (int i = 0; i < fftSize; ++i) {
       // Output buffer is a ring buffer, add with overlap
+      // TODO correct usage of input buffer index
       int outIdx = (inputBufferIndex + i) % fftSize;
       outputBuffer[0][outIdx] += fftDataCarrier[0][i] / float(fftSize);
       if (isStereo) {
@@ -397,7 +414,7 @@ void VocoderPluginAudioProcessor::monoOrStereo() {
   isStereo =
       !(layout.getChannelSet(false, 0) == juce::AudioChannelSet::mono() ||
         layout.getChannelSet(true, 1) == juce::AudioChannelSet::mono() ||
-        parameters.getRawParameterValue("forceOutputMono")->load());
+        parameters.getRawParameterValue("forceMono")->load());
 }
 //==============================================================================
 // This creates new instances of the plugin..
