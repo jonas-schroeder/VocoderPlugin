@@ -288,12 +288,13 @@ void VocoderPluginAudioProcessor::calculateBandBounds() {
   // decrement??
   bandBounds.clear();
   auto logSpace = getLogSpace(
-      1, fftSize, parameters.getRawParameterValue("numBands")->load());
+      1, fftSize / 2, parameters.getRawParameterValue("numBands")->load());
   // decrement because in logSpace there is no zero value
   for (auto x : logSpace) {
-    x--;
+    //  x--;
     bandBounds.push_back(x);
   }
+  int A = 0;
 }
 
 void VocoderPluginAudioProcessor::pushNextSampleIntoFifo(
@@ -348,31 +349,15 @@ void VocoderPluginAudioProcessor::pushNextSampleIntoFifo(
     for (int i = 0; i < fftSize; ++i) {
       // Output buffer is a ring buffer, add with overlap
       int outIdx = (inputBufferIndex + i) % fftSize;
-      outputBuffer[0][outIdx] += fftDataCarrier[0][i];
+      outputBuffer[0][outIdx] += fftDataCarrier[0][i] / float(fftSize);
       if (isStereo) {
-        outputBuffer[1][outIdx] += fftDataCarrier[1][i];
+        outputBuffer[1][outIdx] += fftDataCarrier[1][i] / float(fftSize);
       }
     }
     hopCounter = 0;
   }
 }
 
-// void VocoderPluginAudioProcessor::pushNextSampleIntoFifo(float sample,
-//                                                          int channel) {
-//   // if the fifo contains enough data, set a flag to say
-//   // that the next line should now be rendered..
-//   if (fifoIndex[channel] == fftSize) {
-//     if (!nextFFTBlockReady[channel]) {
-//       std::fill(fftData[channel].begin(), fftData[channel].end(), 0.0f);
-//       std::copy(fifo[channel].begin(), fifo[channel].end(),
-//                 fftData[channel].begin());
-//       nextFFTBlockReady[channel] = true;
-//     }
-//     fifoIndex[channel] = 0;
-//   }
-//   fifo[channel][(size_t)fifoIndex[channel]++] = sample;
-// }
-//
 void VocoderPluginAudioProcessor::convertToMono(
     juce::AudioBuffer<float> &buffer) {
   auto leftChannel = buffer.getReadPointer(0);
@@ -391,7 +376,7 @@ void VocoderPluginAudioProcessor::calculateBandGains() {
     float sumOfSquares = 0;
     // loop over fftData of one band
     for (int freqBin = bandBounds[i]; freqBin < bandBounds[i + 1]; ++freqBin) {
-      sumOfSquares += pow(fftDataVoice[freqBin], 2);
+      sumOfSquares += fftDataVoice[freqBin] * fftDataVoice[freqBin];
     }
     float rms = sqrt(sumOfSquares / (bandBounds[i + 1] - bandBounds[i]));
     bandGains.push_back(rms);
