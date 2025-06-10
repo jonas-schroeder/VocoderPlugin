@@ -85,6 +85,8 @@ private:
 
   int inputBufferIndex = 0;
   int outputBufferIndex = 0;
+  int numSamplesWrittenToOutput = 0;
+  int numOutputBufferSamplesReady = 0;
 
   int hopCounter = 0;
   // std::array<int, 2> fifoIndexVoice = {0, 0};
@@ -100,7 +102,8 @@ private:
   std::vector<int> getLogSpace(int lowerBound, int UpperBound, int num);
   void calculateBandBounds();
   void pushNextSampleIntoFifo(int sampleIndex,
-                              juce::dsp::AudioBlock<float> &block);
+                              juce::dsp::AudioBlock<float> &block,
+                              juce::AudioBuffer<float> &output);
   void convertToMono(juce::AudioBuffer<float> &buffer);
   void calculateBandGains();
   void applyGain(int channel);

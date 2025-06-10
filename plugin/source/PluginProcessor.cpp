@@ -217,24 +217,39 @@ void VocoderPluginAudioProcessor::processBlock(juce::AudioBuffer<float> &buffer,
   if (!isStereo) {
     convertToMono(carrierInput);
   }
-
+  numSamplesWrittenToOutput = 0;
   for (int sampleIndex = 0; sampleIndex < numSamples; ++sampleIndex) {
-    pushNextSampleIntoFifo(sampleIndex, block);
-  }
-
-  for (int i = 0; i < numSamples; ++i) {
-
-    // float dry = dryVoiceGain * voiceInput.getSample(0, i) +
-    //             dryCarrierGain * carrierInput.getSample(0, i);
-    output.setSample(0, i, outputBuffer[0][outputBufferIndex]);
-    outputBuffer[0][outputBufferIndex] = 0.0f; // Clear after reading
-    if (isStereo) {
-      output.setSample(1, i, outputBuffer[1][outputBufferIndex]);
-      outputBuffer[1][outputBufferIndex] = 0.0f;
+    // TODO why pass block and not the busses?
+    pushNextSampleIntoFifo(sampleIndex, block, output);
+    while (numOutputBufferSamplesReady > 0 &&
+           numSamplesWrittenToOutput < numSamples) {
+      output.setSample(0, numSamplesWrittenToOutput,
+                       outputBuffer[0][outputBufferIndex]);
+      outputBuffer[0][outputBufferIndex] = 0.0f; // Clear after reading
+      if (isStereo) {
+        output.setSample(1, numSamplesWrittenToOutput,
+                         outputBuffer[1][outputBufferIndex]);
+        outputBuffer[1][outputBufferIndex] = 0.0f;
+      }
+      outputBufferIndex = (outputBufferIndex + 1) % fftSize;
+      ++numSamplesWrittenToOutput;
+      --numOutputBufferSamplesReady;
     }
-    outputBufferIndex = (outputBufferIndex + 1) % fftSize;
   }
 }
+
+// for (int i = 0; i < numSamples; ++i) {
+//
+//  // float dry = dryVoiceGain * voiceInput.getSample(0, i) +
+//  //             dryCarrierGain * carrierInput.getSample(0, i);
+//  output.setSample(0, i, outputBuffer[0][outputBufferIndex]);
+//  outputBuffer[0][outputBufferIndex] = 0.0f; // Clear after reading
+//  if (isStereo) {
+//    output.setSample(1, i, outputBuffer[1][outputBufferIndex]);
+//    outputBuffer[1][outputBufferIndex] = 0.0f;
+//  }
+//  outputBufferIndex = (outputBufferIndex + 1) % fftSize;
+//}
 
 //==============================================================================
 bool VocoderPluginAudioProcessor::hasEditor() const {
@@ -303,17 +318,18 @@ void VocoderPluginAudioProcessor::calculateBandBounds() {
   // decrement??
   bandBounds.clear();
   auto logSpace = getLogSpace(
-      1, fftSize / 2, parameters.getRawParameterValue("numBands")->load());
+      1, fftSize / 2 + 1, parameters.getRawParameterValue("numBands")->load());
   // decrement because in logSpace there is no zero value
   for (auto x : logSpace) {
-    //  x--;
+    x--;
     bandBounds.push_back(x);
   }
   int A = 0;
 }
 
 void VocoderPluginAudioProcessor::pushNextSampleIntoFifo(
-    int sampleIndex, juce::dsp::AudioBlock<float> &block) {
+    int sampleIndex, juce::dsp::AudioBlock<float> &block,
+    juce::AudioBuffer<float> &output) {
   // push samples to voice buffer
   inputBufferVoice[inputBufferIndex] = block.getSample(0, sampleIndex);
 
@@ -341,7 +357,7 @@ void VocoderPluginAudioProcessor::pushNextSampleIntoFifo(
     // check if its 1024 + 1 samples
     fft.performFrequencyOnlyForwardTransform(fftDataVoice.data(), true);
     calculateBandGains();
-    //  TODO smooth spectrum?
+    //    TODO smooth spectrum?
     window.multiplyWithWindowingTable(fftDataCarrier[0].data(), fftSize);
     fft.performRealOnlyForwardTransform(fftDataCarrier[0].data(), true);
     applyGain(0);
@@ -362,15 +378,43 @@ void VocoderPluginAudioProcessor::pushNextSampleIntoFifo(
     // Calculate overlap factor (number of overlapping windows)
     // float overlapGain = float(hopSize) / float(fftSize);
 
+    // for (int i = 0; i < fftSize; ++i) {
+    //   // Output buffer is a ring buffer, add with overlap
+    //   // TODO correct usage of input buffer index
+    //   // TODO clear before adding?
+    //   int outIdx = (inputBufferIndex + i - hopSize + fftSize) % fftSize;
+    //   if (i < hopSize) {
+    //     outputBuffer[0][outIdx] += fftDataCarrier[0][i];
+    //   } else {
+    //     outputBuffer[0][outIdx] = fftDataCarrier[0][i];
+    //   }
+    //   if (isStereo) {
+    //     if (i < hopSize) {
+    //       outputBuffer[1][outIdx] += fftDataCarrier[1][i];
+    //     } else {
+    //       outputBuffer[1][outIdx] = fftDataCarrier[1][i];
+    //     }
+    //   }
+    // }
     for (int i = 0; i < fftSize; ++i) {
       // Output buffer is a ring buffer, add with overlap
       // TODO correct usage of input buffer index
-      int outIdx = (inputBufferIndex + i) % fftSize;
-      outputBuffer[0][outIdx] += fftDataCarrier[0][i] / float(fftSize);
+      // TODO clear before adding?
+      int outIdx = (inputBufferIndex + i - hopSize + fftSize) % fftSize;
+      if (i < hopSize) {
+        outputBuffer[0][outIdx] += fftDataCarrier[0][i] / float(fftSize);
+      } else {
+        outputBuffer[0][outIdx] = fftDataCarrier[0][i] / float(fftSize);
+      }
       if (isStereo) {
-        outputBuffer[1][outIdx] += fftDataCarrier[1][i] / float(fftSize);
+        if (i < hopSize) {
+          outputBuffer[1][outIdx] += fftDataCarrier[1][i] / float(fftSize);
+        } else {
+          outputBuffer[1][outIdx] = fftDataCarrier[1][i] / float(fftSize);
+        }
       }
     }
+    numOutputBufferSamplesReady = fftSize / 2;
     hopCounter = 0;
   }
 }
