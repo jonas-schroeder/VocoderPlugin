@@ -400,19 +400,27 @@ void VocoderPluginAudioProcessor::pushNextSampleIntoFifo(
       // Output buffer is a ring buffer, add with overlap
       // TODO correct usage of input buffer index
       // TODO clear before adding?
-      int outIdx = (inputBufferIndex + i - hopSize + fftSize) % fftSize;
+      // int outIdx = (inputBufferIndex + i - hopSize + fftSize) % fftSize;
+      if (numOutputBufferSamplesReady != 0) {
+        std::cout << "ERROR not all outputbuffer samples used\n";
+      }
       if (i < hopSize) {
-        outputBuffer[0][outIdx] += fftDataCarrier[0][i] / float(fftSize);
+        outputBuffer[0][outputBufferIndex] +=
+            fftDataCarrier[0][i] / float(fftSize);
       } else {
-        outputBuffer[0][outIdx] = fftDataCarrier[0][i] / float(fftSize);
+        outputBuffer[0][outputBufferIndex] =
+            fftDataCarrier[0][i] / float(fftSize);
       }
       if (isStereo) {
         if (i < hopSize) {
-          outputBuffer[1][outIdx] += fftDataCarrier[1][i] / float(fftSize);
+          outputBuffer[1][outputBufferIndex] +=
+              fftDataCarrier[1][i] / float(fftSize);
         } else {
-          outputBuffer[1][outIdx] = fftDataCarrier[1][i] / float(fftSize);
+          outputBuffer[1][outputBufferIndex] =
+              fftDataCarrier[1][i] / float(fftSize);
         }
       }
+      outputBufferIndex = (outputBufferIndex + 1) % fftSize;
     }
     numOutputBufferSamplesReady = fftSize / 2;
     hopCounter = 0;
