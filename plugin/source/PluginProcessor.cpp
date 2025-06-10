@@ -151,8 +151,7 @@ bool VocoderPluginAudioProcessor::isBusesLayoutSupported(
                            voiceInputSet == juce::AudioChannelSet::stereo();
 
   auto carrierInputSet = layouts.getChannelSet(true, 1);
-  bool carrierStereoOrMono = carrierInputSet == juce::AudioChannelSet::mono() ||
-                             carrierInputSet == juce::AudioChannelSet::stereo();
+  bool carrierStereoOrMono = carrierInputSet == juce::AudioChannelSet::stereo();
 
   auto outputSet = layouts.getChannelSet(false, 0);
   bool outputStereoOrMono = outputSet == juce::AudioChannelSet::mono() ||
@@ -226,15 +225,10 @@ void VocoderPluginAudioProcessor::processBlock(juce::AudioBuffer<float> &buffer,
       int idx =
           (outputBufferIndex - numOutputBufferSamplesReady + fftSize) % fftSize;
 
-      output.setSample(0, numSamplesWrittenToOutput,
-                       outputBuffer[0][idx] +
-                           voiceInput.getSample(0, numSamplesWrittenToOutput));
+      output.setSample(0, numSamplesWrittenToOutput, outputBuffer[0][idx]);
       outputBuffer[0][idx] = 0.0f; // Clear after reading
       if (isStereo) {
-        output.setSample(
-            1, numSamplesWrittenToOutput,
-            outputBuffer[1][idx] +
-                voiceInput.getSample(0, numSamplesWrittenToOutput));
+        output.setSample(1, numSamplesWrittenToOutput, outputBuffer[1][idx]);
         outputBuffer[1][idx] = 0.0f;
       }
       // outputBufferIndex = (outputBufferIndex + 1) % fftSize;
@@ -372,16 +366,32 @@ void VocoderPluginAudioProcessor::pushNextSampleIntoFifo(
       if (numOutputBufferSamplesReady != 0) {
         DBG("ERROR not all outputbuffer samples used\n");
       }
+      int idx = (inputBufferIndex + i) % fftSize;
+
       if (i < hopSize) {
         outputBuffer[0][outputBufferIndex] += fftDataCarrier[0][i];
       } else {
-        outputBuffer[0][outputBufferIndex] = fftDataCarrier[0][i];
+        outputBuffer[0][outputBufferIndex] =
+            fftDataCarrier[0][i] +
+            0.5f * parameters.getRawParameterValue("dryVoiceGain")->load() *
+                inputBufferVoice[idx] +
+            parameters.getRawParameterValue("dryCarrierGain")->load() *
+                inputBufferCarrier[0][idx];
+        ;
       }
+      // TODO load dry voice gain just in case of changed parameter.. make a
+      // variable for that
       if (isStereo) {
         if (i < hopSize) {
           outputBuffer[1][outputBufferIndex] += fftDataCarrier[1][i];
         } else {
-          outputBuffer[1][outputBufferIndex] = fftDataCarrier[1][i];
+          outputBuffer[1][outputBufferIndex] =
+              fftDataCarrier[1][i] +
+              0.5f * parameters.getRawParameterValue("dryVoiceGain")->load() *
+                  inputBufferVoice[idx] +
+              parameters.getRawParameterValue("dryCarrierGain")->load() *
+                  inputBufferCarrier[1][idx];
+          ;
         }
       }
       outputBufferIndex = (outputBufferIndex + 1) % fftSize;
@@ -389,6 +399,8 @@ void VocoderPluginAudioProcessor::pushNextSampleIntoFifo(
     outputBufferIndex = (outputBufferIndex - hopSize + fftSize) % fftSize;
     numOutputBufferSamplesReady = fftSize / 2;
     hopCounter = 0;
+    // dryInputBuffer = {inputBufferVoice, inputBufferCarrier[0],
+    //                   inputBufferCarrier[1]};
   }
 }
 
