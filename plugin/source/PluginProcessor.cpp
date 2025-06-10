@@ -226,10 +226,15 @@ void VocoderPluginAudioProcessor::processBlock(juce::AudioBuffer<float> &buffer,
       int idx =
           (outputBufferIndex - numOutputBufferSamplesReady + fftSize) % fftSize;
 
-      output.setSample(0, numSamplesWrittenToOutput, outputBuffer[0][idx]);
+      output.setSample(0, numSamplesWrittenToOutput,
+                       outputBuffer[0][idx] +
+                           voiceInput.getSample(0, numSamplesWrittenToOutput));
       outputBuffer[0][idx] = 0.0f; // Clear after reading
       if (isStereo) {
-        output.setSample(1, numSamplesWrittenToOutput, outputBuffer[1][idx]);
+        output.setSample(
+            1, numSamplesWrittenToOutput,
+            outputBuffer[1][idx] +
+                voiceInput.getSample(0, numSamplesWrittenToOutput));
         outputBuffer[1][idx] = 0.0f;
       }
       // outputBufferIndex = (outputBufferIndex + 1) % fftSize;
