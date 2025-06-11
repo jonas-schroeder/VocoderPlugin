@@ -30,6 +30,12 @@ VocoderPluginAudioProcessor::VocoderPluginAudioProcessor()
                       0.0f,               // minimum value
                       1.0f,               // maximum value
                       0.0f),              // default value
+                  std::make_unique<juce::AudioParameterFloat>(
+                      "vocoderGain",  // parameterID
+                      "Vocoder gain", // parameter name
+                      0.0f,           // minimum value
+                      1.0f,           // maximum value
+                      1.0f),          // default value
                   std::make_unique<juce::AudioParameterBool>(
                       "bypass", // parameterID
                       "Bypass", // parameter name
@@ -268,6 +274,102 @@ void VocoderPluginAudioProcessor::setStateInformation(const void *data,
   } // TODO eventually do more to restore
 }
 
+void VocoderPluginAudioProcessor::pushNextSampleIntoFifo(
+    int sampleIndex, juce::dsp::AudioBlock<float> &block,
+    juce::AudioBuffer<float> &output) {
+  // push samples to voice buffer
+  inputBufferVoice[inputBufferIndex] = block.getSample(0, sampleIndex);
+
+  // push samples to carrier buffer
+  // TODO use input busses instead 0of completet block
+  inputBufferCarrier[0][inputBufferIndex] = block.getSample(2, sampleIndex);
+  if (isStereo) {
+    inputBufferCarrier[1][inputBufferIndex] = block.getSample(3, sampleIndex);
+  }
+
+  inputBufferIndex = (inputBufferIndex + 1) % fftSize;
+  hopCounter++;
+  if (hopCounter >= hopSize) {
+    // copy samples from ring buffers to the beginning of fftData arrays
+    for (int i = 0; i < fftSize; ++i) {
+      int idx = (inputBufferIndex + i) % fftSize;
+      fftDataVoice[i] = inputBufferVoice[idx];
+      fftDataCarrier[0][i] = inputBufferCarrier[0][idx];
+      if (isStereo) {
+        fftDataCarrier[1][i] = inputBufferCarrier[1][idx];
+      }
+    }
+    window.multiplyWithWindowingTable(fftDataVoice.data(), fftSize);
+    // check if its 1024 + 1 samples
+    fft.performFrequencyOnlyForwardTransform(fftDataVoice.data(), true);
+    calculateBandGains();
+    //     TODO smooth spectrum?
+    window.multiplyWithWindowingTable(fftDataCarrier[0].data(), fftSize);
+    fft.performRealOnlyForwardTransform(fftDataCarrier[0].data(), true);
+    applyGain(0);
+    if (isStereo) {
+      window.multiplyWithWindowingTable(fftDataCarrier[1].data(), fftSize);
+      fft.performRealOnlyForwardTransform(fftDataCarrier[1].data(), true);
+      applyGain(1);
+    }
+
+    // inverse FFT
+    fft.performRealOnlyInverseTransform(fftDataCarrier[0].data());
+    // window.multiplyWithWindowingTable(fftDataCarrier[0].data(), fftSize);
+    if (isStereo) {
+      fft.performRealOnlyInverseTransform(fftDataCarrier[1].data());
+      // window.multiplyWithWindowingTable(fftDataCarrier[1].data(), fftSize);
+    }
+    for (int i = 0; i < fftSize; ++i) {
+      // Output buffer is a ring buffer, add with overlap
+      // int outIdx = (inputBufferIndex + i - hopSize + fftSize) % fftSize;
+      if (numOutputBufferSamplesReady != 0) {
+        DBG("ERROR not all outputbuffer samples used\n");
+      }
+      int idx = (inputBufferIndex + i) % fftSize;
+
+      if (i < hopSize) {
+        outputBuffer[0][outputBufferIndex] +=
+            parameters.getRawParameterValue("vocoderGain")->load() *
+            fftDataCarrier[0][i];
+      } else {
+        outputBuffer[0][outputBufferIndex] =
+            parameters.getRawParameterValue("vocoderGain")->load() *
+                fftDataCarrier[0][i] +
+            0.5f * parameters.getRawParameterValue("dryVoiceGain")->load() *
+                inputBufferVoice[idx] +
+            parameters.getRawParameterValue("dryCarrierGain")->load() *
+                inputBufferCarrier[0][idx];
+        ;
+      }
+      // TODO load dry voice gain just in case of changed parameter.. make a
+      // variable for that
+      if (isStereo) {
+        if (i < hopSize) {
+          outputBuffer[1][outputBufferIndex] +=
+              parameters.getRawParameterValue("vocoderGain")->load() *
+              fftDataCarrier[1][i];
+        } else {
+          outputBuffer[1][outputBufferIndex] =
+              parameters.getRawParameterValue("vocoderGain")->load() *
+                  fftDataCarrier[1][i] +
+              0.5f * parameters.getRawParameterValue("dryVoiceGain")->load() *
+                  inputBufferVoice[idx] +
+              parameters.getRawParameterValue("dryCarrierGain")->load() *
+                  inputBufferCarrier[1][idx];
+          ;
+        }
+      }
+      outputBufferIndex = (outputBufferIndex + 1) % fftSize;
+    }
+    outputBufferIndex = (outputBufferIndex - hopSize + fftSize) % fftSize;
+    numOutputBufferSamplesReady = fftSize / 2;
+    hopCounter = 0;
+    // dryInputBuffer = {inputBufferVoice, inputBufferCarrier[0],
+    //                   inputBufferCarrier[1]};
+  }
+}
+
 std::vector<int> VocoderPluginAudioProcessor::getLogSpace(int lowerBound,
                                                           int UpperBound,
                                                           int num) {
@@ -314,96 +416,6 @@ void VocoderPluginAudioProcessor::calculateBandBounds() {
   int A = 0;
 }
 
-void VocoderPluginAudioProcessor::pushNextSampleIntoFifo(
-    int sampleIndex, juce::dsp::AudioBlock<float> &block,
-    juce::AudioBuffer<float> &output) {
-  // push samples to voice buffer
-  inputBufferVoice[inputBufferIndex] = block.getSample(0, sampleIndex);
-
-  // push samples to carrier buffer
-  // TODO use input busses instead 0of completet block
-  inputBufferCarrier[0][inputBufferIndex] = block.getSample(2, sampleIndex);
-  if (isStereo) {
-    inputBufferCarrier[1][inputBufferIndex] = block.getSample(3, sampleIndex);
-  }
-
-  inputBufferIndex = (inputBufferIndex + 1) % fftSize;
-  hopCounter++;
-  if (hopCounter >= hopSize) {
-    // copy samples from ring buffers to the beginning of fftData arrays
-    for (int i = 0; i < fftSize; ++i) {
-      int idx = (inputBufferIndex + i) % fftSize;
-      fftDataVoice[i] = inputBufferVoice[idx];
-      fftDataCarrier[0][i] = inputBufferCarrier[0][idx];
-      if (isStereo) {
-        fftDataCarrier[1][i] = inputBufferCarrier[1][idx];
-      }
-    }
-    window.multiplyWithWindowingTable(fftDataVoice.data(), fftSize);
-    // check if its 1024 + 1 samples
-    fft.performFrequencyOnlyForwardTransform(fftDataVoice.data(), true);
-    // calculateBandGains();
-    //     TODO smooth spectrum?
-    window.multiplyWithWindowingTable(fftDataCarrier[0].data(), fftSize);
-    fft.performRealOnlyForwardTransform(fftDataCarrier[0].data(), true);
-    // applyGain(0);
-    if (isStereo) {
-      window.multiplyWithWindowingTable(fftDataCarrier[1].data(), fftSize);
-      fft.performRealOnlyForwardTransform(fftDataCarrier[1].data(), true);
-      // applyGain(1);
-    }
-
-    // inverse FFT
-    fft.performRealOnlyInverseTransform(fftDataCarrier[0].data());
-    // window.multiplyWithWindowingTable(fftDataCarrier[0].data(), fftSize);
-    if (isStereo) {
-      fft.performRealOnlyInverseTransform(fftDataCarrier[1].data());
-      // window.multiplyWithWindowingTable(fftDataCarrier[1].data(), fftSize);
-    }
-    for (int i = 0; i < fftSize; ++i) {
-      // Output buffer is a ring buffer, add with overlap
-      // int outIdx = (inputBufferIndex + i - hopSize + fftSize) % fftSize;
-      if (numOutputBufferSamplesReady != 0) {
-        DBG("ERROR not all outputbuffer samples used\n");
-      }
-      int idx = (inputBufferIndex + i) % fftSize;
-
-      if (i < hopSize) {
-        outputBuffer[0][outputBufferIndex] += fftDataCarrier[0][i];
-      } else {
-        outputBuffer[0][outputBufferIndex] =
-            fftDataCarrier[0][i] +
-            0.5f * parameters.getRawParameterValue("dryVoiceGain")->load() *
-                inputBufferVoice[idx] +
-            parameters.getRawParameterValue("dryCarrierGain")->load() *
-                inputBufferCarrier[0][idx];
-        ;
-      }
-      // TODO load dry voice gain just in case of changed parameter.. make a
-      // variable for that
-      if (isStereo) {
-        if (i < hopSize) {
-          outputBuffer[1][outputBufferIndex] += fftDataCarrier[1][i];
-        } else {
-          outputBuffer[1][outputBufferIndex] =
-              fftDataCarrier[1][i] +
-              0.5f * parameters.getRawParameterValue("dryVoiceGain")->load() *
-                  inputBufferVoice[idx] +
-              parameters.getRawParameterValue("dryCarrierGain")->load() *
-                  inputBufferCarrier[1][idx];
-          ;
-        }
-      }
-      outputBufferIndex = (outputBufferIndex + 1) % fftSize;
-    }
-    outputBufferIndex = (outputBufferIndex - hopSize + fftSize) % fftSize;
-    numOutputBufferSamplesReady = fftSize / 2;
-    hopCounter = 0;
-    // dryInputBuffer = {inputBufferVoice, inputBufferCarrier[0],
-    //                   inputBufferCarrier[1]};
-  }
-}
-
 void VocoderPluginAudioProcessor::convertToMono(
     juce::AudioBuffer<float> &buffer) {
   auto leftChannel = buffer.getReadPointer(0);
@@ -419,13 +431,13 @@ void VocoderPluginAudioProcessor::convertToMono(
 void VocoderPluginAudioProcessor::calculateBandGains() {
   bandGains.resize(0);
   for (int i = 0; i < bandBounds.size() - 1; ++i) {
-    float sumOfSquares = 0;
+    float sum = 0;
     // loop over fftData of one band
     for (int freqBin = bandBounds[i]; freqBin < bandBounds[i + 1]; ++freqBin) {
-      sumOfSquares += fftDataVoice[freqBin] * fftDataVoice[freqBin];
+      sum += fftDataVoice[freqBin];
     }
-    float rms = sqrt(sumOfSquares / (bandBounds[i + 1] - bandBounds[i]));
-    bandGains.push_back(rms);
+    float gain = sum / (bandBounds[i + 1] - bandBounds[i]);
+    bandGains.push_back(gain);
   }
 }
 void VocoderPluginAudioProcessor::applyGain(int channel) {
