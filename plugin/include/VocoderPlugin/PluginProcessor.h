@@ -15,7 +15,9 @@
 /**
  */
 
-class VocoderPluginAudioProcessor : public juce::AudioProcessor {
+class VocoderPluginAudioProcessor
+    : public juce::AudioProcessor,
+      public juce::AudioProcessorValueTreeState::Listener {
 public:
   //==============================================================================
   VocoderPluginAudioProcessor();
@@ -49,7 +51,8 @@ public:
   void setCurrentProgram(int index) override;
   const juce::String getProgramName(int index) override;
   void changeProgramName(int index, const juce::String &newName) override;
-
+  void parameterChanged(const juce::String &parameterID,
+                        float newValue) override;
   //==============================================================================
   void getStateInformation(juce::MemoryBlock &destData) override;
   void setStateInformation(const void *data, int sizeInBytes) override;
@@ -65,10 +68,9 @@ private:
   // TODO undo manager
   // TODO initialize?
   juce::AudioProcessorValueTreeState parameters;
-
-  // bool isVoiceInputChannelStereo;
-  // bool isCarrierInputChannelStereo;
-  // bool isOutputChannelStereo;
+  float paramDryVoiceGain;
+  float paramDryCarrierGain;
+  float paramVocoderGain;
 
   // If the sample rate is 88.2 or 96 khz
   // bool highSampleRate = false;

@@ -37,10 +37,6 @@ VocoderPluginAudioProcessor::VocoderPluginAudioProcessor()
                       1.0f,           // maximum value
                       1.0f),          // default value
                   std::make_unique<juce::AudioParameterBool>(
-                      "bypass", // parameterID
-                      "Bypass", // parameter name
-                      false),   // default value
-                  std::make_unique<juce::AudioParameterBool>(
                       "forceMono", // parameterID
                       "ForceMono", // parameter name
                       false),      //
@@ -58,7 +54,11 @@ VocoderPluginAudioProcessor::VocoderPluginAudioProcessor()
                       )}),
       fft(fftOrder), window(fftSize, juce::dsp::WindowingFunction<float>::hann)
 
-{}
+{
+  parameters.addParameterListener("forceMono", this);
+  parameters.addParameterListener("numBands", this);
+  //  parameters.addParameterListener("gainShapingType", this);
+}
 
 VocoderPluginAudioProcessor::~VocoderPluginAudioProcessor() {}
 
@@ -110,20 +110,19 @@ const juce::String VocoderPluginAudioProcessor::getProgramName(int index) {
 void VocoderPluginAudioProcessor::changeProgramName(
     int index, const juce::String &newName) {}
 
+void VocoderPluginAudioProcessor::parameterChanged(
+    const juce::String &parameterID, float newValue) {
+  if (parameterID == "numBands") {
+    calculateBandBounds();
+  } else if (parameterID == "forceMono") {
+    monoOrStereo();
+  }
+}
 //==============================================================================
 void VocoderPluginAudioProcessor::prepareToPlay(double sampleRate,
                                                 int samplesPerBlock) {
   // Use this method as the place to do any pre-playback
   // initialisation that you need..
-
-  // TODO hanfel bus layout changes here and check if it works while playing
-  // TODO use mono with adding both channels instead of using just one
-
-  // juce::dsp::ProcessSpec spec; // get inforation of the DAW configuration
-  //                              // (sample rate, num channel...)
-  // spec.sampleRate = sampleRate;
-  // spec.maximumBlockSize = samplesPerBlock;
-  // spec.numChannels = getTotalNumOutputChannels();
 
   // todo update on change of parameters
   monoOrStereo();
@@ -183,33 +182,15 @@ bool VocoderPluginAudioProcessor::isBusesLayoutSupported(
 void VocoderPluginAudioProcessor::processBlock(juce::AudioBuffer<float> &buffer,
                                                juce::MidiBuffer &midiMessages) {
   juce::ScopedNoDenormals noDenormals;
-  // auto totalNumInputChannels = getTotalNumInputChannels();
-  // auto totalNumOutputChannels = getTotalNumOutputChannels();
-
   auto numSamples = buffer.getNumSamples();
-  // In case we have more outputs than inputs, this code clears any output
-  // channels that didn't contain input data, (because these aren't
-  // guaranteed to be empty - they may contain garbage).
-  // This is here to avoid people getting screaming feedback
-  // when they first compile a plugin, but obviously you don't need to keep
-  // this code if your algorithm always overwrites all the output channels.
-  // for (auto i = totalNumInputChannels; i < totalNumOutputChannels; ++i)
-  //  buffer.clear(i, 0, buffer.getNumSamples());
-
-  // This is the place where you'd normally do the guts of your plugin's
-  // audio processing...
-  // Make sure to reset the state if your inner loop is processing
-  // the samples and the outer loop is handling the channels.
-  // Alternatively, you can process the samples with the channels
-  // interleaved by keeping the same state.
-
-  juce::dsp::AudioBlock<float> block(buffer);
 
   // Get parameter values
-  float dryVoiceGain = parameters.getRawParameterValue("dryVoiceGain")->load();
-  float dryCarrierGain =
+  paramDryVoiceGain = parameters.getRawParameterValue("dryVoiceGain")->load();
+  paramDryCarrierGain =
       parameters.getRawParameterValue("dryCarrierGain")->load();
-  bool bypass = parameters.getRawParameterValue("bypass")->load();
+  paramVocoderGain = parameters.getRawParameterValue("vocoderGain")->load();
+
+  juce::dsp::AudioBlock<float> block(buffer);
 
   // Split input buffers
   auto voiceInput = getBusBuffer(buffer, true, 0);   // Voice input bus
@@ -330,16 +311,12 @@ void VocoderPluginAudioProcessor::pushNextSampleIntoFifo(
 
       if (i < hopSize) {
         outputBuffer[0][outputBufferIndex] +=
-            parameters.getRawParameterValue("vocoderGain")->load() *
-            fftDataCarrier[0][i];
+            paramVocoderGain * fftDataCarrier[0][i];
       } else {
         outputBuffer[0][outputBufferIndex] =
-            parameters.getRawParameterValue("vocoderGain")->load() *
-                fftDataCarrier[0][i] +
-            0.5f * parameters.getRawParameterValue("dryVoiceGain")->load() *
-                inputBufferVoice[idx] +
-            parameters.getRawParameterValue("dryCarrierGain")->load() *
-                inputBufferCarrier[0][idx];
+            paramVocoderGain * fftDataCarrier[0][i] +
+            0.5f * paramDryVoiceGain * inputBufferVoice[idx] +
+            paramDryCarrierGain * inputBufferCarrier[0][idx];
         ;
       }
       // TODO load dry voice gain just in case of changed parameter.. make a
@@ -347,16 +324,12 @@ void VocoderPluginAudioProcessor::pushNextSampleIntoFifo(
       if (isStereo) {
         if (i < hopSize) {
           outputBuffer[1][outputBufferIndex] +=
-              parameters.getRawParameterValue("vocoderGain")->load() *
-              fftDataCarrier[1][i];
+              paramVocoderGain * fftDataCarrier[1][i];
         } else {
           outputBuffer[1][outputBufferIndex] =
-              parameters.getRawParameterValue("vocoderGain")->load() *
-                  fftDataCarrier[1][i] +
-              0.5f * parameters.getRawParameterValue("dryVoiceGain")->load() *
-                  inputBufferVoice[idx] +
-              parameters.getRawParameterValue("dryCarrierGain")->load() *
-                  inputBufferCarrier[1][idx];
+              paramVocoderGain * fftDataCarrier[1][i] +
+              0.5f * paramDryVoiceGain * inputBufferVoice[idx] +
+              paramDryCarrierGain * inputBufferCarrier[1][idx];
           ;
         }
       }
