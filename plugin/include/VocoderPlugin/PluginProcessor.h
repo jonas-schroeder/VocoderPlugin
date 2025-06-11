@@ -101,6 +101,7 @@ private:
 
   std::vector<int> bandBounds;
   std::vector<float> bandGains;
+
   std::vector<int> getLogSpace(int lowerBound, int UpperBound, int num);
   void calculateBandBounds();
   void pushNextSampleIntoFifo(int sampleIndex,

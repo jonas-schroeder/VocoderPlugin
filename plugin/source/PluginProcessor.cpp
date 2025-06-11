@@ -46,6 +46,12 @@ VocoderPluginAudioProcessor::VocoderPluginAudioProcessor()
                       0,                 // minimum value
                       64,  // maximum value TODO adaptive max value
                       32), // default value
+                  std::make_unique<juce::AudioParameterFloat>(
+                      "smoothing", // parameterID
+                      "Smoothing", // parameter name
+                      0.0f,        // minimum value
+                      1.0f,        // maximum value
+                      0.0f),       // default value
                   std::make_unique<juce::AudioParameterChoice>(
                       "gainShapingType",                      // parameterID
                       "Gain shaping type",                    // parameter name
@@ -165,19 +171,6 @@ bool VocoderPluginAudioProcessor::isBusesLayoutSupported(
                             outputSet == juce::AudioChannelSet::stereo();
 
   return voiceStereoOrMono && carrierStereoOrMono && outputStereoOrMono;
-  // auto isMonoOrStereo = [](const juce::AudioChannelSet &set) {
-  //   return set == juce::AudioChannelSet::mono() ||
-  //          set == juce::AudioChannelSet::stereo();
-  // };
-
-  // check if all Buses are either mono or stereo
-  // auto a = isMonoOrStereo(layouts.getChannelSet(true, 0)) &&
-  //         isMonoOrStereo(layouts.getChannelSet(true, 1)) &&
-  //         isMonoOrStereo(layouts.getChannelSet(false, 0));
-  // return a;
-  // return isMonoOrStereo(layouts.getChannelSet(true, 0)) &&
-  //        isMonoOrStereo(layouts.getChannelSet(true, 1)) &&
-  //        isMonoOrStereo(layouts.getChannelSet(false, 0));
 }
 #endif
 
@@ -388,7 +381,6 @@ void VocoderPluginAudioProcessor::calculateBandBounds() {
     x--;
     bandBounds.push_back(x);
   }
-  int A = 0;
 }
 
 void VocoderPluginAudioProcessor::convertToMono(
@@ -404,15 +396,23 @@ void VocoderPluginAudioProcessor::convertToMono(
 
 // TODO check if it uses also the last freq bin
 void VocoderPluginAudioProcessor::calculateBandGains() {
-  bandGains.resize(0);
+  // Initialize on first run or when numBands changed
+  if (bandGains.size() != bandBounds.size() - 1) {
+    bandGains.resize(bandBounds.size() - 1);
+    std::fill(bandGains.begin(), bandGains.end(), 0.0f);
+  }
+
+  // load the current smoothing parameter once
+  float smoothingCoeff = parameters.getRawParameterValue("smoothing")->load();
+
   for (int i = 0; i < bandBounds.size() - 1; ++i) {
-    float sum = 0;
-    // loop over fftData of one band
-    for (int freqBin = bandBounds[i]; freqBin < bandBounds[i + 1]; ++freqBin) {
-      sum += fftDataVoice[freqBin];
-    }
-    float gain = sum / (bandBounds[i + 1] - bandBounds[i]);
-    bandGains.push_back(gain);
+    float mean =
+        std::accumulate(fftDataVoice.begin() + bandBounds[i],
+                        fftDataVoice.begin() + bandBounds[i + 1], 0.0f) /
+        (bandBounds[i + 1] - bandBounds[i]);
+    float smoothedGain =
+        smoothingCoeff * bandGains[i] + (1.0f - smoothingCoeff) * mean;
+    bandGains[i] = smoothedGain;
   }
 }
 void VocoderPluginAudioProcessor::applyGain(int channel) {
