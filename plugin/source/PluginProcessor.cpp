@@ -22,19 +22,19 @@ VocoderPluginAudioProcessor::VocoderPluginAudioProcessor()
                       "dryVoiceGain",   // parameterID
                       "Dry voice gain", // parameter name
                       0.0f,             // minimum value
-                      1.0f,             // maximum value
+                      2.0f,             // maximum value
                       0.0f),            // default value
                   std::make_unique<juce::AudioParameterFloat>(
                       "dryCarrierGain",   // parameterID
                       "Dry carrier gain", // parameter name
                       0.0f,               // minimum value
-                      1.0f,               // maximum value
+                      2.0f,               // maximum value
                       0.0f),              // default value
                   std::make_unique<juce::AudioParameterFloat>(
                       "vocoderGain",  // parameterID
                       "Vocoder gain", // parameter name
                       0.0f,           // minimum value
-                      1.0f,           // maximum value
+                      2.0f,           // maximum value
                       1.0f),          // default value
                   std::make_unique<juce::AudioParameterBool>(
                       "forceMono", // parameterID
@@ -125,6 +125,8 @@ void VocoderPluginAudioProcessor::prepareToPlay(double sampleRate,
   // initialisation that you need..
 
   // todo update on change of parameters
+  setLatencySamples(fftSize / 2);
+
   monoOrStereo();
   calculateBandBounds();
 
@@ -311,10 +313,10 @@ void VocoderPluginAudioProcessor::pushNextSampleIntoFifo(
 
       if (i < hopSize) {
         outputBuffer[0][outputBufferIndex] +=
-            paramVocoderGain * fftDataCarrier[0][i];
+            paramVocoderGain * fftDataCarrier[0][i] / (float)fftSize;
       } else {
         outputBuffer[0][outputBufferIndex] =
-            paramVocoderGain * fftDataCarrier[0][i] +
+            paramVocoderGain * fftDataCarrier[0][i] / (float)fftSize +
             0.5f * paramDryVoiceGain * inputBufferVoice[idx] +
             paramDryCarrierGain * inputBufferCarrier[0][idx];
         ;
@@ -324,10 +326,10 @@ void VocoderPluginAudioProcessor::pushNextSampleIntoFifo(
       if (isStereo) {
         if (i < hopSize) {
           outputBuffer[1][outputBufferIndex] +=
-              paramVocoderGain * fftDataCarrier[1][i];
+              paramVocoderGain * fftDataCarrier[1][i] / (float)fftSize;
         } else {
           outputBuffer[1][outputBufferIndex] =
-              paramVocoderGain * fftDataCarrier[1][i] +
+              paramVocoderGain * fftDataCarrier[1][i] / (float)fftSize +
               0.5f * paramDryVoiceGain * inputBufferVoice[idx] +
               paramDryCarrierGain * inputBufferCarrier[1][idx];
           ;
