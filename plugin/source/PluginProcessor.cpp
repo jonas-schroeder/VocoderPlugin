@@ -170,7 +170,7 @@ void VocoderPluginAudioProcessor::prepareToPlay(double sampleRate,
   // initialisation that you need..
 
   // todo update on change of parameters
-  setLatencySamples(fftSize / 2);
+  setLatencySamples(hopSize);
 
   monoOrStereo();
   calculateBandBounds();
@@ -370,7 +370,7 @@ void VocoderPluginAudioProcessor::pushNextSampleIntoFifo(
       outputBufferIndex = (outputBufferIndex + 1) % fftSize;
     }
     outputBufferIndex = (outputBufferIndex - hopSize + fftSize) % fftSize;
-    numOutputBufferSamplesReady = fftSize / 2;
+    numOutputBufferSamplesReady = hopSize;
     hopCounter = 0;
     // dryInputBuffer = {inputBufferVoice, inputBufferCarrier[0],
     //                   inputBufferCarrier[1]};
