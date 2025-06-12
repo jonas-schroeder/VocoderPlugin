@@ -19,28 +19,7 @@ VocoderPluginAudioProcessor::VocoderPluginAudioProcessor()
               .withOutput("Output", juce::AudioChannelSet::stereo(), true)),
       parameters(*this, nullptr, juce::Identifier("Parameters"), // TODO undo?
                  {
-                     std::make_unique<juce::AudioParameterFloat>(
-                         "dryVoiceGain",   // parameterID
-                         "Dry voice gain", // parameter name
-                         0.0f,             // minimum value
-                         2.0f,             // maximum value
-                         0.0f),            // default value
-                     std::make_unique<juce::AudioParameterFloat>(
-                         "dryCarrierGain",   // parameterID
-                         "Dry carrier gain", // parameter name
-                         0.0f,               // minimum value
-                         2.0f,               // maximum value
-                         0.0f),              // default value
-                     std::make_unique<juce::AudioParameterFloat>(
-                         "vocoderGain",  // parameterID
-                         "Vocoder gain", // parameter name
-                         0.0f,           // minimum value
-                         10.0f,          // maximum value
-                         1.0f),          // default value
-                     std::make_unique<juce::AudioParameterBool>(
-                         "forceMono", // parameterID
-                         "ForceMono", // parameter name
-                         false),      //
+
                      std::make_unique<juce::AudioParameterInt>(
                          "numBands",        // parameterID
                          "Number of bands", // parameter name
@@ -80,22 +59,51 @@ VocoderPluginAudioProcessor::VocoderPluginAudioProcessor()
                          ),
                      std::make_unique<juce::AudioParameterFloat>(
                          "compThreshold",         // parameterID
-                         "Compression Threshold", // parameter name
+                         "Compression threshold", // parameter name
                          0.0f,                    // minimum value
-                         20.0f,                   // maximum value
+                         50.0f,                   // maximum value
                          20.0f),                  // default value
                      std::make_unique<juce::AudioParameterFloat>(
-                         "makeUpGain",       // parameterID
-                         "Makeup Gain (dB)", // parameter name
-                         -20.0f,             // minimum value
-                         20.0f,              // maximum value
-                         0.0f),              // default value
+                         "makeUpGain",        // parameterID
+                         "Make-up Gain (dB)", // parameter name
+                         -20.0f,              // minimum value
+                         20.0f,               // maximum value
+                         0.0f),               // default value
                      std::make_unique<juce::AudioParameterFloat>(
                          "tone",         // parameterID
                          "Vocoder tone", // parameter name
                          -1.0f,          // minimum value (darker)
                          1.0f,           // maximum value (brighter)
-                         0.0f)           // default value (neutral)
+                         0.0f),          // default value (neutral)
+                     std::make_unique<juce::AudioParameterFloat>(
+                         "k",   // parameterID
+                         "k",   // parameter name
+                         0.0f,  // minimum value (darker)
+                         5.0f,  // maximum value (brighter)
+                         1.0f), // default value (neutral)
+
+                     std::make_unique<juce::AudioParameterFloat>(
+                         "vocoderGain",    // parameterID
+                         "Vocoder volume", // parameter name
+                         0.0f,             // minimum value
+                         10.0f,            // maximum value
+                         1.0f),            // default value
+                     std::make_unique<juce::AudioParameterFloat>(
+                         "dryVoiceGain",     // parameterID
+                         "Dry voice volume", // parameter name
+                         0.0f,               // minimum value
+                         2.0f,               // maximum value
+                         0.0f),              // default value
+                     std::make_unique<juce::AudioParameterFloat>(
+                         "dryCarrierGain",     // parameterID
+                         "Dry carrier volume", // parameter name
+                         0.0f,                 // minimum value
+                         2.0f,                 // maximum value
+                         0.0f),                // default value
+                     std::make_unique<juce::AudioParameterBool>(
+                         "forceMono", // parameterID
+                         "ForceMono", // parameter name
+                         false)       //
                  }),
       fft(fftOrder), window(fftSize, juce::dsp::WindowingFunction<float>::hann)
 
@@ -105,7 +113,10 @@ VocoderPluginAudioProcessor::VocoderPluginAudioProcessor()
   //  parameters.addParameterListener("gainShapingType", this);
 }
 
-VocoderPluginAudioProcessor::~VocoderPluginAudioProcessor() {}
+VocoderPluginAudioProcessor::~VocoderPluginAudioProcessor() {
+  parameters.removeParameterListener("forceMono", this);
+  parameters.removeParameterListener("numBands", this);
+}
 
 //==============================================================================
 const juce::String VocoderPluginAudioProcessor::getName() const {
@@ -175,6 +186,11 @@ void VocoderPluginAudioProcessor::prepareToPlay(double sampleRate,
   monoOrStereo();
   calculateBandBounds();
 
+  // set gain smoothing to 10ms depending on sampleRate
+  smoothedVocoderGain.reset(sampleRate, 0.01);
+  smoothedDryVoiceGain.reset(sampleRate, 0.01);
+  smoothedDryCarrierGain.reset(sampleRate, 0.01);
+
   // clear buffers
   std::fill(inputBufferVoice.begin(), inputBufferVoice.end(), 0.0f);
   std::fill(fftDataVoice.begin(), fftDataVoice.end(), 0.0f);
@@ -219,10 +235,19 @@ void VocoderPluginAudioProcessor::processBlock(juce::AudioBuffer<float> &buffer,
   auto numSamples = buffer.getNumSamples();
 
   // Get parameter values
-  paramDryVoiceGain = parameters.getRawParameterValue("dryVoiceGain")->load();
-  paramDryCarrierGain =
-      parameters.getRawParameterValue("dryCarrierGain")->load();
-  paramVocoderGain = parameters.getRawParameterValue("vocoderGain")->load();
+  smoothedVocoderGain.setTargetValue(
+      parameters.getRawParameterValue("vocoderGain")->load() / 10.0f);
+  smoothedDryVoiceGain.setTargetValue(
+      parameters.getRawParameterValue("dryVoiceGain")->load());
+  smoothedDryCarrierGain.setTargetValue(
+      parameters.getRawParameterValue("dryCarrierGain")->load());
+  // dryVoiceGain = parameters.getRawParameterValue("dryVoiceGain")->load();
+  // dryCarrierGain = parameters.getRawParameterValue("dryCarrierGain")->load();
+  //// do not know why it is too loud but scale vocoder volume to a reasonable
+  //// amount
+  // vocoderGain = parameters.getRawParameterValue("vocoderGain")->load()
+  // / 10.f;
+  tone = parameters.getRawParameterValue("tone")->load();
 
   juce::dsp::AudioBlock<float> block(buffer);
 
@@ -343,14 +368,18 @@ void VocoderPluginAudioProcessor::pushNextSampleIntoFifo(
       }
       int idx = (inputBufferIndex + i) % fftSize;
 
+      float vocoderGain = smoothedVocoderGain.getNextValue();
+      float dryVoiceGain = smoothedDryVoiceGain.getNextValue();
+      float dryCarrierGain = smoothedDryCarrierGain.getNextValue();
+
       if (i < hopSize) {
         outputBuffer[0][outputBufferIndex] +=
-            paramVocoderGain * fftDataCarrier[0][i];
+            vocoderGain * fftDataCarrier[0][i];
       } else {
         outputBuffer[0][outputBufferIndex] =
-            paramVocoderGain * fftDataCarrier[0][i] +
-            0.5f * paramDryVoiceGain * inputBufferVoice[idx] +
-            paramDryCarrierGain * inputBufferCarrier[0][idx];
+            vocoderGain * fftDataCarrier[0][i] +
+            dryVoiceGain * inputBufferVoice[idx] +
+            dryCarrierGain * inputBufferCarrier[0][idx];
         ;
       }
       // TODO load dry voice gain just in case of changed parameter.. make a
@@ -358,12 +387,12 @@ void VocoderPluginAudioProcessor::pushNextSampleIntoFifo(
       if (isStereo) {
         if (i < hopSize) {
           outputBuffer[1][outputBufferIndex] +=
-              paramVocoderGain * fftDataCarrier[1][i];
+              vocoderGain * fftDataCarrier[1][i];
         } else {
           outputBuffer[1][outputBufferIndex] =
-              paramVocoderGain * fftDataCarrier[1][i] +
-              0.5f * paramDryVoiceGain * inputBufferVoice[idx] +
-              paramDryCarrierGain * inputBufferCarrier[1][idx];
+              vocoderGain * fftDataCarrier[1][i] +
+              dryVoiceGain * inputBufferVoice[idx] +
+              dryCarrierGain * inputBufferCarrier[1][idx];
           ;
         }
       }
@@ -382,8 +411,10 @@ std::vector<int> VocoderPluginAudioProcessor::getLogSpace(int lowerBound,
                                                           int num) {
   std::vector<int> result;
   result.reserve(num);
-  double step = (log10(UpperBound) - log10(lowerBound)) / num;
-  std::cout << step << "\n";
+  double step = 0;
+  if (lowerBound > 0 && UpperBound > 0) {
+    step = (log10(UpperBound) - log10(lowerBound)) / num;
+  }
   double exponent = 0;
   result.push_back(lowerBound);
   auto lastVal = lowerBound;
@@ -452,9 +483,10 @@ void VocoderPluginAudioProcessor::calculateBandGains() {
   // load the current temporal smoothing parameters
   bool temporalSmoothingEnabled =
       parameters.getRawParameterValue("enableTemporalSmoothing")->load();
-  float temmporalSmoothingAmount =
+  float temporalSmoothingAmount =
       temporalSmoothingEnabled
-          ? parameters.getRawParameterValue("temporalSmoothingAmount")->load()
+          ? parameters.getRawParameterValue("temporalSmoothingAmount")->load() *
+                0.5f
           : 0.0f;
 
   // load the current compEnabled parameter and if enabled the other comp
@@ -467,9 +499,10 @@ void VocoderPluginAudioProcessor::calculateBandGains() {
 
   if (compEnabled) {
     // load threshold in db and convert to linear
-    threshold = std::pow(
-        10.0f,
-        parameters.getRawParameterValue("compThreshold")->load() / 20.0f);
+    // threshold = std::pow(
+    //    10.0f,
+    //    parameters.getRawParameterValue("compThreshold")->load() / 20.0f);
+    threshold = parameters.getRawParameterValue("compThreshold")->load();
     // load makeUp Gain in db and convert to linear
     makeupGain = std::pow(
         10.0f, parameters.getRawParameterValue("makeUpGain")->load() / 20.0f);
@@ -504,8 +537,8 @@ void VocoderPluginAudioProcessor::calculateBandGains() {
 
     // apply exponential moving average (EMA) for temporal smoothing if enabled
     float gain = temporalSmoothingEnabled
-                     ? temmporalSmoothingAmount * bandGains[i] +
-                           (1.0f - temmporalSmoothingAmount) * mean
+                     ? temporalSmoothingAmount * bandGains[i] +
+                           (1.0f - temporalSmoothingAmount) * mean
                      : mean;
 
     // if enabled apply soft-clipping limiter (0) or compression (1) for samples
@@ -516,7 +549,8 @@ void VocoderPluginAudioProcessor::calculateBandGains() {
       if (compType == 0 && gain > threshold) {
         bandGains[i] = (threshold + std::tanh(over)) * makeupGain;
       } else if (compType == 1 && gain > threshold) {
-        float k = 1.0f; // adjust for desired softness
+        float k = parameters.getRawParameterValue("k")
+                      ->load(); // adjust for desired softness
         bandGains[i] =
             (threshold + (1.0f - std::exp(-k * over)) / k) * makeupGain;
       } else {
@@ -528,19 +562,18 @@ void VocoderPluginAudioProcessor::calculateBandGains() {
   }
 
   // load the current tone parameter
-  float tone = parameters.getRawParameterValue("tone")->load();
   int numBands = bandGains.size();
 
   // apply tone to the already logarithmic spaced bands for musical effect
   for (int i = 0; i < numBands; ++i) {
-    // Linear tilt: -1 = dark, 0 = flat, +1 = bright
-    float tilt = tone * (2.0f * i / (numBands - 1) - 1.0f) + 1.0f;
+    // tilt: -1 = dark, 0 = flat, +1 = bright
+    float tilt = 1.0f;
+    if (numBands > 1)
+      tilt = tone * (2.0f * i / (numBands - 1) - 1.0f) + 1.0f;
     bandGains[i] *= tilt;
   }
 }
 void VocoderPluginAudioProcessor::applyGain(int channel) {
-  float tone = parameters.getRawParameterValue("tone")->load();
-
   for (int i = 0; i < bandBounds.size() - 1; ++i) {
     // loop over fftDataCarrier of one band and apply gain to every sample
     for (int freqBin = bandBounds[i]; freqBin < bandBounds[i + 1]; ++freqBin) {

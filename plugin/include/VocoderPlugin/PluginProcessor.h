@@ -58,6 +58,7 @@ public:
   void setStateInformation(const void *data, int sizeInBytes) override;
 
 private:
+  // fftSize, overlap and therefore the plugin latency are declared static
   static constexpr auto fftOrder = 10;
   static constexpr auto fftSize = 1 << fftOrder;
   static constexpr int overlap = 2;
@@ -66,18 +67,23 @@ private:
   //==============================================================================
   // plugin state
   // TODO undo manager
-  // TODO initialize?
   juce::AudioProcessorValueTreeState parameters;
-  float paramDryVoiceGain;
-  float paramDryCarrierGain;
-  float paramVocoderGain;
+  // store parameter values that will be updated just once every processBlock
+  // call to avoid unnecessary loading from treestate
+  juce::SmoothedValue<float> smoothedVocoderGain;
+  juce::SmoothedValue<float> smoothedDryVoiceGain;
+  juce::SmoothedValue<float> smoothedDryCarrierGain;
+  float dryVoiceGain;
+  float dryCarrierGain;
+  float vocoderGain;
+  float tone;
 
-  // If the sample rate is 88.2 or 96 khz
+  // TODO If the sample rate is 88.2 or 96 khz
   // bool highSampleRate = false;
-  // TODO depending on fftorder
 
   bool isStereo = true;
 
+  // buffers for fft calculations
   juce::dsp::FFT fft;
   std::array<float, fftSize> inputBufferVoice;
   std::array<float, 2 * fftSize> fftDataVoice;
@@ -89,19 +95,14 @@ private:
   int outputBufferIndex = 0;
   int numSamplesWrittenToOutput = 0;
   int numOutputBufferSamplesReady = 0;
-
   int hopCounter = 0;
-  // std::array<int, 2> fifoIndexVoice = {0, 0};
-  // std::array<int, 2> fifoIndexCarrier = {0, 0};
-  // std::array<int, 2> hopCounterVoice = {0, 0};
-  // std::array<int, 2> hopCounterCarrier = {0, 0};
-  // std::array<bool, 2> nextFFTBlockReadyVoice = {false, false};
-  // std::array<bool, 2> nextFFTBlockReadyCarrier = {false, false};
+
   juce::dsp::WindowingFunction<float> window;
 
   std::vector<int> bandBounds;
   std::vector<float> bandGains;
 
+  // custom functions
   std::vector<int> getLogSpace(int lowerBound, int UpperBound, int num);
   void calculateBandBounds();
   void pushNextSampleIntoFifo(int sampleIndex,
