@@ -24,8 +24,8 @@ VocoderPluginAudioProcessor::VocoderPluginAudioProcessor()
                          "numBands",        // parameterID
                          "Number of bands", // parameter name
                          0,                 // minimum value
-                         64,  // maximum value TODO adaptive max value
-                         32), // default value
+                         64,                // maximum value
+                         32),               // default value
                      std::make_unique<juce::AudioParameterBool>(
                          "enableTemporalSmoothing",   // parameterID
                          "Enable temporal smoothing", // parameter name
@@ -105,12 +105,14 @@ VocoderPluginAudioProcessor::VocoderPluginAudioProcessor()
                          "ForceMono", // parameter name
                          false)       //
                  }),
+      // use hann window, works nice with 50% overlap
       fft(fftOrder), window(fftSize, juce::dsp::WindowingFunction<float>::hann)
 
 {
+  // add listeners to just updated bandBounds and isStereo when parameters
+  // change
   parameters.addParameterListener("forceMono", this);
   parameters.addParameterListener("numBands", this);
-  //  parameters.addParameterListener("gainShapingType", this);
 }
 
 VocoderPluginAudioProcessor::~VocoderPluginAudioProcessor() {
@@ -177,13 +179,12 @@ void VocoderPluginAudioProcessor::parameterChanged(
 //==============================================================================
 void VocoderPluginAudioProcessor::prepareToPlay(double sampleRate,
                                                 int samplesPerBlock) {
-  // Use this method as the place to do any pre-playback
-  // initialisation that you need..
-
-  // todo update on change of parameters
+  // latency of the plugin is determined by the hopSize, report it to host
   setLatencySamples(hopSize);
 
+  // initially check if the plugin should process in mono otr stereo
   monoOrStereo();
+  // initially calculate the bandBounds
   calculateBandBounds();
 
   // set gain smoothing to 10ms depending on sampleRate
@@ -191,7 +192,7 @@ void VocoderPluginAudioProcessor::prepareToPlay(double sampleRate,
   smoothedDryVoiceGain.reset(sampleRate, 0.01);
   smoothedDryCarrierGain.reset(sampleRate, 0.01);
 
-  // clear buffers
+  // initialize buffers with 0.0f
   std::fill(inputBufferVoice.begin(), inputBufferVoice.end(), 0.0f);
   std::fill(fftDataVoice.begin(), fftDataVoice.end(), 0.0f);
   for (int i = 0; i < 2; ++i) {
@@ -206,7 +207,8 @@ void VocoderPluginAudioProcessor::releaseResources() {
   // spare memory, etc.
 }
 
-// TODO check if its working
+// TODO check how its working, how it would be possible to have mono carrier and
+// comment it correctly
 #ifndef JucePlugin_PreferredChannelConfigurations
 bool VocoderPluginAudioProcessor::isBusesLayoutSupported(
     const BusesLayout &layouts) const {
@@ -234,19 +236,15 @@ void VocoderPluginAudioProcessor::processBlock(juce::AudioBuffer<float> &buffer,
   juce::ScopedNoDenormals noDenormals;
   auto numSamples = buffer.getNumSamples();
 
-  // Get parameter values
+  // Get gain parameter values every processBlock
+  // do not know why it is too loud but scale vocoder volume by 1/10 to a
+  // reasonable amount
   smoothedVocoderGain.setTargetValue(
       parameters.getRawParameterValue("vocoderGain")->load() / 10.0f);
   smoothedDryVoiceGain.setTargetValue(
       parameters.getRawParameterValue("dryVoiceGain")->load());
   smoothedDryCarrierGain.setTargetValue(
       parameters.getRawParameterValue("dryCarrierGain")->load());
-  // dryVoiceGain = parameters.getRawParameterValue("dryVoiceGain")->load();
-  // dryCarrierGain = parameters.getRawParameterValue("dryCarrierGain")->load();
-  //// do not know why it is too loud but scale vocoder volume to a reasonable
-  //// amount
-  // vocoderGain = parameters.getRawParameterValue("vocoderGain")->load()
-  // / 10.f;
   tone = parameters.getRawParameterValue("tone")->load();
 
   juce::dsp::AudioBlock<float> block(buffer);
@@ -259,13 +257,14 @@ void VocoderPluginAudioProcessor::processBlock(juce::AudioBuffer<float> &buffer,
   if (voiceInput.getNumChannels() > 1) {
     convertToMono(voiceInput);
   }
+
   if (!isStereo) {
     convertToMono(carrierInput);
   }
   numSamplesWrittenToOutput = 0;
   for (int sampleIndex = 0; sampleIndex < numSamples; ++sampleIndex) {
     // TODO why pass block and not the busses?
-    pushNextSampleIntoFifo(sampleIndex, block, output);
+    pushNextSampleIntoFifo(sampleIndex, voiceInput, carrierInput, output);
     while (numOutputBufferSamplesReady > 0 &&
            numSamplesWrittenToOutput < numSamples) {
       int idx =
@@ -315,16 +314,17 @@ void VocoderPluginAudioProcessor::setStateInformation(const void *data,
 }
 
 void VocoderPluginAudioProcessor::pushNextSampleIntoFifo(
-    int sampleIndex, juce::dsp::AudioBlock<float> &block,
-    juce::AudioBuffer<float> &output) {
+    int sampleIndex, juce::AudioBuffer<float> &voiceInput,
+    juce::AudioBuffer<float> &carrierInput) {
   // push samples to voice buffer
-  inputBufferVoice[inputBufferIndex] = block.getSample(0, sampleIndex);
+  inputBufferVoice[inputBufferIndex] = voiceInput.getSample(0, sampleIndex);
 
   // push samples to carrier buffer
-  // TODO use input busses instead 0of completet block
-  inputBufferCarrier[0][inputBufferIndex] = block.getSample(2, sampleIndex);
+  inputBufferCarrier[0][inputBufferIndex] =
+      carrierInput.getSample(0, sampleIndex);
   if (isStereo) {
-    inputBufferCarrier[1][inputBufferIndex] = block.getSample(3, sampleIndex);
+    inputBufferCarrier[1][inputBufferIndex] =
+        carrierInput.getSample(1, sampleIndex);
   }
 
   inputBufferIndex = (inputBufferIndex + 1) % fftSize;
@@ -382,8 +382,6 @@ void VocoderPluginAudioProcessor::pushNextSampleIntoFifo(
             dryCarrierGain * inputBufferCarrier[0][idx];
         ;
       }
-      // TODO load dry voice gain just in case of changed parameter.. make a
-      // variable for that
       if (isStereo) {
         if (i < hopSize) {
           outputBuffer[1][outputBufferIndex] +=
@@ -401,8 +399,6 @@ void VocoderPluginAudioProcessor::pushNextSampleIntoFifo(
     outputBufferIndex = (outputBufferIndex - hopSize + fftSize) % fftSize;
     numOutputBufferSamplesReady = hopSize;
     hopCounter = 0;
-    // dryInputBuffer = {inputBufferVoice, inputBufferCarrier[0],
-    //                   inputBufferCarrier[1]};
   }
 }
 

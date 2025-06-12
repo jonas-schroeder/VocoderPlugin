@@ -73,9 +73,6 @@ private:
   juce::SmoothedValue<float> smoothedVocoderGain;
   juce::SmoothedValue<float> smoothedDryVoiceGain;
   juce::SmoothedValue<float> smoothedDryCarrierGain;
-  float dryVoiceGain;
-  float dryCarrierGain;
-  float vocoderGain;
   float tone;
 
   // TODO If the sample rate is 88.2 or 96 khz
@@ -106,8 +103,8 @@ private:
   std::vector<int> getLogSpace(int lowerBound, int UpperBound, int num);
   void calculateBandBounds();
   void pushNextSampleIntoFifo(int sampleIndex,
-                              juce::dsp::AudioBlock<float> &block,
-                              juce::AudioBuffer<float> &output);
+                              juce::AudioBuffer<float> &voiceInput,
+                              juce::AudioBuffer<float> &carrierInput);
   void convertToMono(juce::AudioBuffer<float> &buffer);
   void calculateBandGains();
   void applyGain(int channel);
