@@ -4,6 +4,7 @@
 - readme?
 - plugin info in cmake
 - band overlap
+- make volume sliders nice logarithmic
 
 # BUGS:
 - voice input gets weird when looping
