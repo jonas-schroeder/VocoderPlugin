@@ -50,13 +50,6 @@ VocoderPluginAudioProcessor::VocoderPluginAudioProcessor()
                          "enableCompression",            // parameterID
                          "Enable band gain compression", // parameter name
                          false),
-                     std::make_unique<juce::AudioParameterChoice>(
-                         "compType",        // parameterID
-                         "Compressor type", // parameter name
-                         juce::StringArray{"soft-clip limiter",
-                                           "compression"}, // choices
-                         0                                 // default index
-                         ),
                      std::make_unique<juce::AudioParameterFloat>(
                          "compThreshold",         // parameterID
                          "Compression threshold", // parameter name
@@ -75,12 +68,6 @@ VocoderPluginAudioProcessor::VocoderPluginAudioProcessor()
                          -1.0f,          // minimum value (darker)
                          1.0f,           // maximum value (brighter)
                          0.0f),          // default value (neutral)
-                     std::make_unique<juce::AudioParameterFloat>(
-                         "k",   // parameterID
-                         "k",   // parameter name
-                         0.0f,  // minimum value (darker)
-                         5.0f,  // maximum value (brighter)
-                         1.0f), // default value (neutral)
 
                      std::make_unique<juce::AudioParameterFloat>(
                          "vocoderGain",    // parameterID
@@ -264,7 +251,7 @@ void VocoderPluginAudioProcessor::processBlock(juce::AudioBuffer<float> &buffer,
   numSamplesWrittenToOutput = 0;
   for (int sampleIndex = 0; sampleIndex < numSamples; ++sampleIndex) {
     // TODO why pass block and not the busses?
-    pushNextSampleIntoFifo(sampleIndex, voiceInput, carrierInput, output);
+    pushNextSampleIntoFifo(sampleIndex, voiceInput, carrierInput);
     while (numOutputBufferSamplesReady > 0 &&
            numSamplesWrittenToOutput < numSamples) {
       int idx =
@@ -355,10 +342,8 @@ void VocoderPluginAudioProcessor::pushNextSampleIntoFifo(
 
     // inverse FFT
     fft.performRealOnlyInverseTransform(fftDataCarrier[0].data());
-    // window.multiplyWithWindowingTable(fftDataCarrier[0].data(), fftSize);
     if (isStereo) {
       fft.performRealOnlyInverseTransform(fftDataCarrier[1].data());
-      // window.multiplyWithWindowingTable(fftDataCarrier[1].data(), fftSize);
     }
     for (int i = 0; i < fftSize; ++i) {
       // Output buffer is a ring buffer, add with overlap
@@ -420,11 +405,8 @@ std::vector<int> VocoderPluginAudioProcessor::getLogSpace(int lowerBound,
     newVal = round(pow(10, exponent));
     if (newVal != lastVal) {
       result.push_back(newVal);
-      std::cout << "new regular value" << newVal << "\n";
     } else {
       newVal++;
-      std::cout << "new  value after duplicate" << newVal << "\n";
-      // result.push_back(newVal);
       if (newVal < UpperBound) {
         auto subRange = getLogSpace(newVal, UpperBound, num - i - 1);
         result.insert(result.end(), subRange.begin(), subRange.end());
@@ -437,8 +419,6 @@ std::vector<int> VocoderPluginAudioProcessor::getLogSpace(int lowerBound,
 }
 
 void VocoderPluginAudioProcessor::calculateBandBounds() {
-  // TODO check if works correctly with this weir dpushbak 0 and then
-  // decrement??
   bandBounds.clear();
   auto logSpace = getLogSpace(
       1, fftSize / 2 + 1, parameters.getRawParameterValue("numBands")->load());
@@ -502,9 +482,6 @@ void VocoderPluginAudioProcessor::calculateBandGains() {
     // load makeUp Gain in db and convert to linear
     makeupGain = std::pow(
         10.0f, parameters.getRawParameterValue("makeUpGain")->load() / 20.0f);
-    // load compression type, 0 stands for soft-clipping limiter, 1 for
-    // compression
-    compType = parameters.getRawParameterValue("compType")->load();
   }
   // if (spectralSmoothingEnabled) {
   //   // Simple moving average over all bins
@@ -537,16 +514,13 @@ void VocoderPluginAudioProcessor::calculateBandGains() {
                            (1.0f - temporalSmoothingAmount) * mean
                      : mean;
 
-    // if enabled apply soft-clipping limiter (0) or compression (1) for samples
+    // if enabled apply compression for samples
     // over threshold and apply makeup gain, store the new band gains
     if (compEnabled) {
       // amount that the gain is over the threshold
-      float over = gain - threshold;
-      if (compType == 0 && gain > threshold) {
-        bandGains[i] = (threshold + std::tanh(over)) * makeupGain;
-      } else if (compType == 1 && gain > threshold) {
-        float k = parameters.getRawParameterValue("k")
-                      ->load(); // adjust for desired softness
+      if (gain > threshold) {
+        float over = gain - threshold;
+        float k = 1.0; // adjust for desired softness
         bandGains[i] =
             (threshold + (1.0f - std::exp(-k * over)) / k) * makeupGain;
       } else {
@@ -559,8 +533,8 @@ void VocoderPluginAudioProcessor::calculateBandGains() {
 
   // load the current tone parameter
   int numBands = bandGains.size();
-
-  // apply tone to the already logarithmic spaced bands for musical effect
+  // apply tone with a tilt function to the already logarithmic spaced bands for
+  // musical effect
   for (int i = 0; i < numBands; ++i) {
     // tilt: -1 = dark, 0 = flat, +1 = bright
     float tilt = 1.0f;
@@ -579,12 +553,15 @@ void VocoderPluginAudioProcessor::applyGain(int channel) {
   }
 }
 
+// decides if the plugin should be processed in stereo or mono, if carrier input
+// or the output are mono or the forceMono parameter is true, process in mono
 void VocoderPluginAudioProcessor::monoOrStereo() {
   auto layout = getBusesLayout();
-  isStereo =
-      !(layout.getChannelSet(false, 0) == juce::AudioChannelSet::mono() ||
-        layout.getChannelSet(true, 1) == juce::AudioChannelSet::mono() ||
-        parameters.getRawParameterValue("forceMono")->load());
+  isStereo = !(layout.getChannelSet(false, 0) ==
+                   juce::AudioChannelSet::mono() || // output
+               layout.getChannelSet(true, 1) ==
+                   juce::AudioChannelSet::mono() || // carrier input
+               parameters.getRawParameterValue("forceMono")->load());
 }
 //==============================================================================
 // This creates new instances of the plugin..
