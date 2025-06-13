@@ -102,9 +102,9 @@ private:
   // custom functions
   std::vector<int> getLogSpace(int lowerBound, int UpperBound, int num);
   void calculateBandBounds();
-  void pushNextSampleIntoFifo(int sampleIndex,
-                              juce::AudioBuffer<float> &voiceInput,
-                              juce::AudioBuffer<float> &carrierInput);
+  void pushNextSampleIntoBuffer(int sampleIndex,
+                                juce::AudioBuffer<float> &voiceInput,
+                                juce::AudioBuffer<float> &carrierInput);
   void convertToMono(juce::AudioBuffer<float> &buffer);
   void calculateBandGains();
   void applyGain(int channel);
