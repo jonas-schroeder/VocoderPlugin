@@ -4,7 +4,8 @@ project(VocoderPlugin VERSION 0.1.0)
 
 juce_add_plugin(${PROJECT_NAME}
     FORMATS VST3 
-    PRODUCT_NAME "VocoderPlugin"
+    PRODUCT_NAME "Vocodeur"
+    COMPANY_NAME "Thomas Perrier and Jonas Schroeder"
     IS_SYNTH FALSE
     NEEDS_MIDI_INPUT FALSE
     NEEDS_MIDI_OUTPUT FALSE

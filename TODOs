@@ -1,0 +1,13 @@
+# TODO
+- UI 
+- undo manager 
+- readme?
+- plugin info in cmake
+- band overlap
+- make volume sliders nice logarithmic
+
+# BUGS:
+- voice input gets weird when looping
+- force mono not working
+- somethings not working when buffer size < hopsize.. gain gets louder? 
+- sound is distorded sometimes (maybe cause no band gain overlap, do with (han) window function instead of rect?)
