@@ -6,7 +6,11 @@
     ]
   },
   "ExpandedNodes": [
-    ""
+    "",
+    "\\plugin",
+    "\\plugin\\include",
+    "\\plugin\\include\\VocoderPlugin",
+    "\\plugin\\source"
   ],
   "PreviewInSolutionExplorer": false
 }

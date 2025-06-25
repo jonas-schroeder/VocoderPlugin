@@ -17,9 +17,22 @@ private:
   // access the processor object that created it.
   VocoderPluginAudioProcessor &audioProcessor;
 
-  // gui controls
-  juce::Slider numChan;
-  juce::Slider midiVolume;
+  //// gui controls
+  //juce::slider numchan;
+  //juce::slider midivolume;
+
+  struct SliderWithLabel
+  {
+      juce::Slider slider;
+      juce::Label label;
+      std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachment;
+  };
+
+  std::vector<std::unique_ptr<SliderWithLabel>> sliders;
+
+  // Helper to create sliders
+  void addSlider(const juce::String& paramID, const juce::String& labelText, int x, int linearWidth, int linearHeight);
+
 
   JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(
       VocoderPluginAudioProcessorEditor)

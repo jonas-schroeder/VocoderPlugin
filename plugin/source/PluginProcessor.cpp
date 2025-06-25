@@ -91,7 +91,7 @@ VocoderPluginAudioProcessor::VocoderPluginAudioProcessor()
                      std::make_unique<juce::AudioParameterBool>(
                          "forceMono", // parameterID
                          "ForceMono", // parameter name
-                         false)       //
+                         false)       // 
                  }),
       // use hann window, works nice with 50% overlap
       fft(fftOrder), window(fftSize, juce::dsp::WindowingFunction<float>::hann)
@@ -506,7 +506,7 @@ void VocoderPluginAudioProcessor::calculateBandGains() {
   bool compEnabled =
       parameters.getRawParameterValue("enableCompression")->load();
   float threshold = 0;
-  float makeupGain = 0;
+  float makeupGain = parameters.getRawParameterValue("makeUpGain")->load()/1000;
 
   if (compEnabled) {
     threshold = parameters.getRawParameterValue("compThreshold")->load();
@@ -537,7 +537,8 @@ void VocoderPluginAudioProcessor::calculateBandGains() {
     float mean =
         std::accumulate(fftDataVoice.begin() + bandBounds[i],
                         fftDataVoice.begin() + bandBounds[i + 1], 0.0f) /
-        (bandBounds[i + 1] - bandBounds[i]);
+        (bandBounds[i + 1] - bandBounds[i]+1)/24.0; // Normalization factor of 24.0
+    max_voice_value = std::max(max_voice_value, mean);
 
     // apply exponential moving average (EMA) for temporal smoothing if enabled
     float gain = temporalSmoothingEnabled
@@ -582,8 +583,8 @@ void VocoderPluginAudioProcessor::applyGain(int channel) {
   for (int i = 0; i < bandBounds.size() - 1; ++i) {
     // loop over fftDataCarrier of one band and apply gain to every sample
     for (int freqBin = bandBounds[i]; freqBin < bandBounds[i + 1]; ++freqBin) {
-      fftDataCarrier[channel][2 * freqBin] *= bandGains[i];     // real part
-      fftDataCarrier[channel][2 * freqBin + 1] *= bandGains[i]; // imag part
+        fftDataCarrier[channel][2 * freqBin] *= bandGains[i];     // real part
+        fftDataCarrier[channel][2 * freqBin + 1] *= bandGains[i]; // imag part
     }
   }
 }

@@ -57,6 +57,9 @@ public:
   void getStateInformation(juce::MemoryBlock &destData) override;
   void setStateInformation(const void *data, int sizeInBytes) override;
 
+  // TODO undo manager
+  juce::AudioProcessorValueTreeState parameters;
+
 private:
   // fftSize, overlap and therefore the plugin latency are declared static
   static constexpr auto fftOrder = 10;
@@ -66,14 +69,16 @@ private:
 
   //==============================================================================
   // plugin state
-  // TODO undo manager
-  juce::AudioProcessorValueTreeState parameters;
+  
   // store parameter values that will be updated just once every processBlock
   // call to avoid unnecessary loading from treestate
   juce::SmoothedValue<float> smoothedVocoderGain;
   juce::SmoothedValue<float> smoothedDryVoiceGain;
   juce::SmoothedValue<float> smoothedDryCarrierGain;
   float tone;
+
+  //Test with a normalization
+  float max_voice_value = 1;
 
   // TODO If the sample rate is 88.2 or 96 khz
   // bool highSampleRate = false;
