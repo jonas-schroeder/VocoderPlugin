@@ -38,25 +38,21 @@ VocoderPluginAudioProcessor::VocoderPluginAudioProcessor()
                          1.0f,                        // maximum value
                          0.0f),                       // default value,
                      std::make_unique<juce::AudioParameterBool>(
-                         "enableSpectralSmoothing",   // parameterID
-                         "Enable spectral smoothing", // parameter name
-                         false),
-                     std::make_unique<juce::AudioParameterInt>(
-                         "spectralSmoothingAmount",   // parameterID
-                         "Spectral Smoothing Amount", // parameter name
-                         0,                           // minimum value
-                         20,                          // maximum value
-                         0),                          // default value,
-                     std::make_unique<juce::AudioParameterBool>(
                          "enableCompression",            // parameterID
                          "Enable band gain compression", // parameter name
                          false),
                      std::make_unique<juce::AudioParameterFloat>(
-                         "compThreshold",         // parameterID
-                         "Compression threshold", // parameter name
-                         0.0f,                    // minimum value
-                         50.0f,                   // maximum value
-                         20.0f),                  // default value
+                         "ratio", // parameterID
+                         "Ratio", // parameter name
+                         1,       // minimum value
+                         100,     // maximum value
+                         4),      // default value
+                     std::make_unique<juce::AudioParameterFloat>(
+                         "compThreshold",              // parameterID
+                         "Compression threshold (dB)", // parameter name
+                         -100.0f,                      // minimum value
+                         20.0f,                        // maximum value
+                         0.0f),                        // default value
                      std::make_unique<juce::AudioParameterFloat>(
                          "makeUpGain",        // parameterID
                          "Make-up Gain (dB)", // parameter name
@@ -91,7 +87,7 @@ VocoderPluginAudioProcessor::VocoderPluginAudioProcessor()
                      std::make_unique<juce::AudioParameterBool>(
                          "forceMono", // parameterID
                          "ForceMono", // parameter name
-                         false)       // 
+                         false)       //
                  }),
       // use hann window, works nice with 50% overlap
       fft(fftOrder), window(fftSize, juce::dsp::WindowingFunction<float>::hann)
@@ -264,6 +260,10 @@ void VocoderPluginAudioProcessor::processBlock(juce::AudioBuffer<float> &buffer,
       if (isStereo) {
         output.setSample(1, numSamplesWrittenToOutput, outputBuffer[1][idx]);
         outputBuffer[1][idx] = 0.0f;
+      } else {
+        // write teh same to both channels because it is mono
+        output.setSample(1, numSamplesWrittenToOutput, outputBuffer[0][idx]);
+        outputBuffer[1][idx] = 0.0f; // Clear after reading
       }
       // outputBufferIndex = (outputBufferIndex + 1) % fftSize;
       ++numSamplesWrittenToOutput;
@@ -334,18 +334,22 @@ void VocoderPluginAudioProcessor::pushNextSampleIntoBuffer(
     }
 
     // apply window and the perform FFTs
-    window.multiplyWithWindowingTable(fftDataVoice.data(), fftSize);
+    // window.multiplyWithWindowingTable(fftDataVoice.data(), fftSize);
     // just get the magnitude values, because no phase info is needed to
     // calculate band gains
     fft.performFrequencyOnlyForwardTransform(fftDataVoice.data(), true);
     calculateBandGains();
-    window.multiplyWithWindowingTable(fftDataCarrier[0].data(), fftSize);
+    if (overlap > 1) {
+      window.multiplyWithWindowingTable(fftDataCarrier[0].data(), fftSize);
+    }
     // get magnitude and phase info for carrier, because it has to be
     // transformed back
     fft.performRealOnlyForwardTransform(fftDataCarrier[0].data(), true);
     applyGain(0);
     if (isStereo) {
-      window.multiplyWithWindowingTable(fftDataCarrier[1].data(), fftSize);
+      if (overlap > 1) {
+        window.multiplyWithWindowingTable(fftDataCarrier[1].data(), fftSize);
+      }
       fft.performRealOnlyForwardTransform(fftDataCarrier[1].data(), true);
       applyGain(1);
     }
@@ -394,6 +398,17 @@ void VocoderPluginAudioProcessor::pushNextSampleIntoBuffer(
               dryCarrierGain * inputBufferCarrier[1][idx];
           ;
         }
+      } else {
+        if (i < hopSize) {
+          outputBuffer[1][outputBufferIndex] +=
+              vocoderGain * fftDataCarrier[0][i];
+        } else {
+          outputBuffer[1][outputBufferIndex] =
+              vocoderGain * fftDataCarrier[0][i] +
+              dryVoiceGain * inputBufferVoice[idx] +
+              dryCarrierGain * inputBufferCarrier[0][idx];
+          ;
+        }
       }
       // update index in a ring buffer way
       outputBufferIndex = (outputBufferIndex + 1) % fftSize;
@@ -437,11 +452,11 @@ std::vector<int> VocoderPluginAudioProcessor::getLogSpace(int lowerBound,
     } else {
       // if duplicate increment by one
       newVal++;
-      // if there are still more values needed, call the function recursevely
+      // if there are still more values needed, call the function recursively
       // with the new value as lowerBound and with the remaining num
       if (newVal < UpperBound) {
         auto subRange = getLogSpace(newVal, UpperBound, num - i - 1);
-        // finally put concatenate the vectors of the recursive function calls
+        // finally concatenate the vectors of the recursive function calls
         result.insert(result.end(), subRange.begin(), subRange.end());
       }
       return result;
@@ -484,14 +499,6 @@ void VocoderPluginAudioProcessor::calculateBandGains() {
     std::fill(bandGains.begin(), bandGains.end(), 0.0f);
   }
 
-  // load the current spectral smoothign parameters
-  bool spectralSmoothingEnabled =
-      parameters.getRawParameterValue("enableSpectralSmoothing")->load();
-  int spectralSmoothingAmount =
-      spectralSmoothingEnabled
-          ? parameters.getRawParameterValue("spectralSmoothingAmount")->load()
-          : 0;
-
   // load the current temporal smoothing parameters
   bool temporalSmoothingEnabled =
       parameters.getRawParameterValue("enableTemporalSmoothing")->load();
@@ -506,39 +513,28 @@ void VocoderPluginAudioProcessor::calculateBandGains() {
   bool compEnabled =
       parameters.getRawParameterValue("enableCompression")->load();
   float threshold = 0;
-  float makeupGain = parameters.getRawParameterValue("makeUpGain")->load()/1000;
+  int ratio = 1;
+  float makeupGain = 0;
 
   if (compEnabled) {
-    threshold = parameters.getRawParameterValue("compThreshold")->load();
+    // threshold = parameters.getRawParameterValue("compThreshold")->load();
+    threshold =
+        ::pow(10.0f,
+              parameters.getRawParameterValue("compThreshold")->load() / 20.0f);
     // load makeUp Gain in db and convert to linear
     makeupGain = std::pow(
         10.0f, parameters.getRawParameterValue("makeUpGain")->load() / 20.0f);
+    ratio = parameters.getRawParameterValue("ratio")->load();
   }
-  // if (spectralSmoothingEnabled) {
-  //   // Simple moving average over all bins
-  //   std::vector<float> smoothedFft(fftDataVoice.size(), 0.0f);
-  //   int window = spectralSmoothingAmount * 2 + 1;
-  //   for (int i = 0; i < fftDataVoice.size(); ++i) {
-  //     int start = std::max(0, i - spectralSmoothingAmount);
-  //     int end =
-  //         std::min((int)fftDataVoice.size(), i + spectralSmoothingAmount +
-  //         1);
-  //     float sum = 0.0f;
-  //     for (int j = start; j < end; ++j) {
-  //       sum += fftDataVoice[j];
-  //     }
-  //     smoothedFft[i] = sum / (end - start);
-  //   }
-  //   std::copy(smoothedFft.begin(), smoothedFft.end(), fftDataVoice.begin());
-  // }
 
   for (int i = 0; i < bandBounds.size() - 1; ++i) {
     // calculate mean of each band, fft bins are always >=0
     float mean =
         std::accumulate(fftDataVoice.begin() + bandBounds[i],
                         fftDataVoice.begin() + bandBounds[i + 1], 0.0f) /
-        (bandBounds[i + 1] - bandBounds[i]+1)/24.0; // Normalization factor of 24.0
-    max_voice_value = std::max(max_voice_value, mean);
+        (bandBounds[i + 1] - bandBounds[i] + 1) /
+        24.0; // Normalization factor of 24.0
+    // max_voice_value = std::max(max_voice_value, mean);
 
     // apply exponential moving average (EMA) for temporal smoothing if enabled
     float gain = temporalSmoothingEnabled
@@ -552,12 +548,10 @@ void VocoderPluginAudioProcessor::calculateBandGains() {
       if (gain > threshold) {
         // amount that the gain is over the threshold
         float over = gain - threshold;
-        float k = 1.0; // adjust for desired softness
         // apply compressino to all samples over threshold, scale the signal
         // with the makeup gain if comp is enabled to compensate for loss in
         // loudness
-        bandGains[i] =
-            (threshold + (1.0f - std::exp(-k * over)) / k) * makeupGain;
+        bandGains[i] = (threshold + over / (float)ratio) * makeupGain;
       } else {
         bandGains[i] = gain * makeupGain;
       }
@@ -583,8 +577,8 @@ void VocoderPluginAudioProcessor::applyGain(int channel) {
   for (int i = 0; i < bandBounds.size() - 1; ++i) {
     // loop over fftDataCarrier of one band and apply gain to every sample
     for (int freqBin = bandBounds[i]; freqBin < bandBounds[i + 1]; ++freqBin) {
-        fftDataCarrier[channel][2 * freqBin] *= bandGains[i];     // real part
-        fftDataCarrier[channel][2 * freqBin + 1] *= bandGains[i]; // imag part
+      fftDataCarrier[channel][2 * freqBin] *= bandGains[i];     // real part
+      fftDataCarrier[channel][2 * freqBin + 1] *= bandGains[i]; // imag part
     }
   }
 }

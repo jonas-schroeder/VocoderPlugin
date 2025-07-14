@@ -69,7 +69,7 @@ private:
 
   //==============================================================================
   // plugin state
-  
+
   // store parameter values that will be updated just once every processBlock
   // call to avoid unnecessary loading from treestate
   juce::SmoothedValue<float> smoothedVocoderGain;
@@ -77,7 +77,7 @@ private:
   juce::SmoothedValue<float> smoothedDryCarrierGain;
   float tone;
 
-  //Test with a normalization
+  // Test with a normalization
   float max_voice_value = 1;
 
   // TODO If the sample rate is 88.2 or 96 khz
