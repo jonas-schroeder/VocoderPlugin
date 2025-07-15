@@ -62,7 +62,7 @@ public:
 
 private:
   // fftSize, overlap and therefore the plugin latency are declared static
-  static constexpr auto fftOrder = 10;
+  static constexpr auto fftOrder = 11;
   static constexpr auto fftSize = 1 << fftOrder;
   static constexpr int overlap = 2;
   static constexpr int hopSize = fftSize / overlap;

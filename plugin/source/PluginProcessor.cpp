@@ -24,9 +24,9 @@ VocoderPluginAudioProcessor::VocoderPluginAudioProcessor()
                      std::make_unique<juce::AudioParameterInt>(
                          "numBands",        // parameterID
                          "Number of bands", // parameter name
-                         0,                 // minimum value
+                         1,                 // minimum value
                          64,                // maximum value
-                         32),               // default value
+                         16),               // default value
                      std::make_unique<juce::AudioParameterBool>(
                          "enableTemporalSmoothing",   // parameterID
                          "Enable temporal smoothing", // parameter name
