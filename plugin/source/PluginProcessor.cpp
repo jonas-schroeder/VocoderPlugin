@@ -67,23 +67,23 @@ VocoderPluginAudioProcessor::VocoderPluginAudioProcessor()
                          0.0f),          // default value (neutral)
 
                      std::make_unique<juce::AudioParameterFloat>(
-                         "vocoderGain",    // parameterID
-                         "Vocoder volume", // parameter name
-                         0.0f,             // minimum value
-                         10.0f,            // maximum value
-                         1.0f),            // default value
+                         "vocoderGain",         // parameterID
+                         "Vocoder volume (dB)", // parameter name
+                         -100.0f,               // minimum value
+                         20.0f,                 // maximum value
+                         0.0f),                 // default value
                      std::make_unique<juce::AudioParameterFloat>(
-                         "dryVoiceGain",     // parameterID
-                         "Dry voice volume", // parameter name
-                         0.0f,               // minimum value
-                         2.0f,               // maximum value
-                         0.0f),              // default value
+                         "dryVoiceGain",          // parameterID
+                         "Dry voice volume (dB)", // parameter name
+                         -100.0f,                 // minimum value
+                         20.0f,                   // maximum value
+                         -100.0f),                // default value
                      std::make_unique<juce::AudioParameterFloat>(
-                         "dryCarrierGain",     // parameterID
-                         "Dry carrier volume", // parameter name
-                         0.0f,                 // minimum value
-                         2.0f,                 // maximum value
-                         0.0f),                // default value
+                         "dryCarrierGain",          // parameterID
+                         "Dry carrier volume (dB)", // parameter name
+                         -100.0f,                   // minimum value
+                         20.0f,                     // maximum value
+                         -100.0f),                  // default value
                      std::make_unique<juce::AudioParameterBool>(
                          "forceMono", // parameterID
                          "ForceMono", // parameter name
@@ -223,12 +223,13 @@ void VocoderPluginAudioProcessor::processBlock(juce::AudioBuffer<float> &buffer,
   // Get gain parameter values every processBlock
   // do not know why it is too loud but scale vocoder volume by 1/10 to a
   // reasonable amount
-  smoothedVocoderGain.setTargetValue(
-      parameters.getRawParameterValue("vocoderGain")->load() / 10.0f);
-  smoothedDryVoiceGain.setTargetValue(
-      parameters.getRawParameterValue("dryVoiceGain")->load());
-  smoothedDryCarrierGain.setTargetValue(
-      parameters.getRawParameterValue("dryCarrierGain")->load());
+  smoothedVocoderGain.setTargetValue(std::pow(
+      10.0f, parameters.getRawParameterValue("vocoderGain")->load() / 20.0f));
+  smoothedDryVoiceGain.setTargetValue(std::pow(
+      10.0f, parameters.getRawParameterValue("dryVoiceGain")->load() / 20.0f));
+  smoothedDryCarrierGain.setTargetValue(std::pow(
+      10.0f,
+      parameters.getRawParameterValue("dryCarrierGain")->load() / 20.0f));
   tone = parameters.getRawParameterValue("tone")->load();
 
   juce::dsp::AudioBlock<float> block(buffer);
@@ -518,9 +519,9 @@ void VocoderPluginAudioProcessor::calculateBandGains() {
 
   if (compEnabled) {
     // threshold = parameters.getRawParameterValue("compThreshold")->load();
-    threshold =
-        ::pow(10.0f,
-              parameters.getRawParameterValue("compThreshold")->load() / 20.0f);
+    threshold = std::pow(
+        10.0f,
+        parameters.getRawParameterValue("compThreshold")->load() / 20.0f);
     // load makeUp Gain in db and convert to linear
     makeupGain = std::pow(
         10.0f, parameters.getRawParameterValue("makeUpGain")->load() / 20.0f);
